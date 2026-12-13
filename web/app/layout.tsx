@@ -17,16 +17,32 @@ export const metadata: Metadata = {
 
 function LogoMark() {
   return (
-    <svg viewBox="0 0 32 32" aria-hidden="true">
-      <rect width="32" height="32" rx="9" fill="var(--accent)" />
-      <path
-        d="M5.5 17.5h5l2.8-7.5 4.4 13 3-8.5h5.8"
-        fill="none"
-        stroke="var(--on-accent)"
-        strokeWidth="2.4"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
+    // Same drawing as app/icon.svg (the favicon)
+    <svg viewBox="0 0 512 512" aria-hidden="true">
+      <defs>
+        <linearGradient id="logo-bg" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stopColor="#1E293B" />
+          <stop offset="1" stopColor="#0F172A" />
+        </linearGradient>
+        <linearGradient id="logo-accent" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stopColor="#34D399" />
+          <stop offset="1" stopColor="#06B6D4" />
+        </linearGradient>
+      </defs>
+      <rect width="512" height="512" rx="116" fill="url(#logo-bg)" />
+      <text
+        x="54"
+        y="314"
+        fontFamily="'Geist Variable', Geist, Inter, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif"
+        fontWeight="700"
+        fontSize="250"
+        letterSpacing="-12"
+        fill="#F8FAFC"
+      >
+        sw
+      </text>
+      <circle cx="418" cy="300" r="26" fill="url(#logo-accent)" />
+      <circle cx="418" cy="300" r="40" fill="none" stroke="#34D399" strokeOpacity="0.35" strokeWidth="6" />
     </svg>
   );
 }
