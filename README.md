@@ -1,0 +1,188 @@
+# SiteWatch
+
+A small, self-hosted monitor for our own websites. It answers three questions:
+
+1. **Is the site up, and does it load its data?** An uptime checker requests each site every 15 seconds up to once a month, and can also check that the page contains a given text. With a **browser check**, the page is loaded in headless Chromium instead, so a page that answers 200 but fails to load its data is caught.
+   Each site can also have **API endpoints** (method, headers, body, JSON checks, response-time limit) checked on the same schedule.
+2. **Is it slow for real visitors?** A snippet in the page reports load timings (Core Web Vitals) from visitors' browsers.
+3. **Is it throwing JavaScript errors?** The same snippet reports uncaught errors and unhandled promise rejections, grouped by cause.
+
+When a site goes down, recovers, or gets slow, SiteWatch posts to a webhook (Slack-style) and logs it.
+
+```
+Visitor's browser ── snippet.js ──▶  Express API  ──▶  PostgreSQL
+                                      ▲   │  uptime checker + alerts run inside this process
+Next.js dashboard ── Bearer token ────┘   (sign-in: Better Auth, users stored in the same PostgreSQL)   └──▶  webhook
+```
+
+- `server/` Express + TypeScript + plain SQL with `pg` (no ORM). Also serves `snippet.js`.
+- `web/` Next.js (App Router) dashboard with sign-in through [Better Auth](https://better-auth.com) (email and password) and three roles. Modern card layout with automatic dark mode, Geist font and lucide icons. No charting library: charts are server-rendered SVG with a small client component for hover tooltips. Pages refresh themselves every 30 seconds.
+
+## Run it locally
+
+You need Node.js 22 (Next.js 16 needs 20.9 or newer) and PostgreSQL 14 or newer. The queries use `date_bin`, which arrived in 14.
+
+```bash
+docker compose up -d                      # PostgreSQL on :5432 (skip if you have your own)
+
+cd server
+cp .env.example .env                      # set ADMIN_TOKEN to a long random value
+npm install
+npx playwright install chromium           # only needed for browser checks
+npm run dev                               # API + checker on :4000, migrations run on start
+
+cd ../web
+cp .env.example .env.local                # same ADMIN_TOKEN and DATABASE_URL, plus BETTER_AUTH_SECRET
+npm install
+npm run dev                               # dashboard on http://localhost:3000
+```
+
+Open the dashboard. The first time, it asks you to create the first admin account. Then choose **Add a site**, and the first check runs within a few seconds.
+
+## Users and roles
+
+| Role | Can |
+| --- | --- |
+| Admin | Everything: add, edit and delete sites, and manage users on the **Users** page |
+| Dev | View everything, and add, edit and delete sites |
+| Viewer | View everything, change nothing |
+
+There is no public sign-up. The setup page (`/setup`) works only while there are no accounts and creates the first admin; after that, admins add people on the Users page, set their role and password, reset passwords and delete accounts. No email is sent, so share the password yourself. Passwords need at least 10 characters.
+
+## Check intervals
+
+"Check every" accepts text: `30s`, `5m`, `15 minutes`, `hourly`, `6hrs`, `12hrs`, `24hrs`, `48hrs`, `72hrs`, `daily`, `weekly`, `monthly`, `3d`, `2w`. A bare number is seconds. The range is 15 seconds to monthly (30 days). For a quick try without any real traffic, add `http://localhost:3000` as a site.
+
+## Add the snippet to a site
+
+Each site page in the dashboard shows its own tag. It looks like this:
+
+```html
+<script defer src="https://monitor.example.com/snippet.js" data-key="SITE_KEY"></script>
+```
+
+Optional attributes: `data-sample-rate="0.25"` reports timings for a quarter of page views (errors are always reported), and `data-endpoint` overrides where events are sent.
+
+In a Next.js site:
+
+```tsx
+// app/layout.tsx
+import Script from 'next/script';
+<Script src="https://monitor.example.com/snippet.js" data-key="SITE_KEY" strategy="afterInteractive" />
+
+// app/error.tsx and app/global-error.tsx: React error boundaries swallow errors, so forward them
+'use client';
+import { useEffect } from 'react';
+export default function Error({ error }: { error: Error }) {
+  useEffect(() => { window.sitewatch?.captureError(error); }, [error]);
+  return <p>Something went wrong.</p>;
+}
+```
+
+(Add `declare global { interface Window { sitewatch?: { captureError(e: unknown): void } } }` once for TypeScript.)
+
+## Configuration
+
+**server/.env**
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `DATABASE_URL` | required | PostgreSQL connection string |
+| `ADMIN_TOKEN` | required | Bearer token for the admin API; the dashboard sends it |
+| `PUBLIC_URL` | `http://localhost:4000` | Address browsers use to reach this API; baked into the snippet tag |
+| `PORT` | `4000` | Listen port |
+| `ALERT_WEBHOOK_URL` | empty | Receives `{"text": "...", "content": "..."}` on alerts (Slack, Discord, Mattermost style) |
+| `FAILURE_THRESHOLD` | `2` | Consecutive failed checks before a site counts as down |
+| `RETENTION_DAYS` | `30` | Raw checks, page views and errors older than this are deleted |
+| `ALERT_ON_NEW_ERRORS` | `false` | Alert the first time a new kind of JavaScript error appears |
+| `MAX_BROWSER_CHECKS` | `2` | Browser checks that may run at the same time; each one is a Chromium tab |
+
+**web/.env.local**
+
+| Variable | Purpose |
+| --- | --- |
+| `API_URL` | Where the Next.js server reaches the Express API |
+| `ADMIN_TOKEN` | Same value as the server's. Used only on the Next.js server, never sent to the browser |
+| `DATABASE_URL` | Same database as the server; Better Auth keeps users and sessions there |
+| `BETTER_AUTH_SECRET` | Long random value that signs session cookies |
+| `BETTER_AUTH_URL` | Address people open the dashboard at, e.g. `https://monitor.example.com` |
+| `DASHBOARD_TIMEZONE` | IANA time zone for displayed dates, default `UTC` |
+
+## How alerts work
+
+- **Down:** after `FAILURE_THRESHOLD` failed checks in a row. One alert, then silence until recovery. The outage is stored with its start time and reason.
+- **Back up:** on the first successful check, with the downtime.
+- **Slow:** every 5 minutes, the 75th-percentile LCP of the last 15 minutes is compared with the site's threshold (default 4 s, adjustable per site). It needs at least 20 page views in the window, and it recovers once the value is back under 90% of the threshold.
+- **New error:** optional, once per error group.
+
+A check passes when the final response (after redirects) is a 2xx, or matches the expected status code you set, and contains the required text if you set one.
+
+## API endpoints
+
+Open a site and use **API endpoints → Add an endpoint**. Each endpoint has:
+
+- a method (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`) and address;
+- headers, one `Name: value` per line, for example `Authorization: Bearer …`. Saved values are never shown again: the form shows `••••••`, and leaving that in place keeps the stored value;
+- a request body for `POST`, `PUT` and `PATCH`, sent as JSON unless you set a `Content-Type` header;
+- an expected status code (default: any 2xx) and an optional response-time limit;
+- JSON checks, one per line, all of which must pass:
+
+| Check | Passes when |
+| --- | --- |
+| `status == "ok"` | the value equals; text in double quotes, numbers, `true`, `false` and `null` bare |
+| `type != "error"` | the value differs |
+| `items.length > 0` | numbers compare with `>`, `>=`, `<`, `<=`; `.length` works on lists and text |
+| `items[0].id exists` | the value is present |
+| `error not exists` | the value is absent |
+| `message contains "ready"` | the text includes it, or the list has that item |
+
+Paths start at the top of the response; use `$` for the response itself (`$.length > 0` for a list).
+
+Endpoints run on the site's schedule and timeout, at most 5 at a time per site. Each one goes down after `FAILURE_THRESHOLD` failures in a row, and the site is down while its page or any enabled endpoint is down: one incident and one alert per outage, naming what failed (`Products: items.length > 0 failed (got 0)`). Response bodies aren't stored, only the outcome. For an API-only site, turn off **Check the address above** in the site's settings. A site can have up to 50 endpoints.
+
+## Browser checks
+
+Turn on **Check in a real browser** for a site to load it the way a visitor does, JavaScript included. The check fails when:
+
+- the page doesn't finish loading, or answers with an unexpected status;
+- **Wait for element** is set (a CSS selector such as `#products li`) and nothing matching becomes visible;
+- **Page must contain** is set and the text doesn't show up in the rendered page;
+- **Count JavaScript errors and failed requests to this site as down** is on, and the page throws an uncaught error or a request to the site's own domain (or a subdomain, such as `api.`) fails or answers 400 or above.
+
+The selector or keyword is how you prove the data loaded, so pick something that only appears once it has. Even when a check passes, the dashboard shows the JavaScript errors, console errors and failed requests the last browser check saw.
+
+Browser checks run at most once a minute, and the whole check, including waiting for content, must finish within the site's timeout, so allow 20 to 30 seconds. Sites added with a browser check get 30 seconds. One Chromium is shared by all checks and started on first use. Requests to this server's `/ingest` are answered locally, so checks never show up as visitors in page speed data.
+
+## Deploy on Coolify
+
+`docker-compose.coolify.yml` runs the whole stack: PostgreSQL, the API (with Chromium for browser checks) and the dashboard. Coolify builds the images from `server/Dockerfile` and `web/Dockerfile`.
+
+1. Push this project to a Git repository Coolify can reach (GitHub, GitLab, Gitea…). `.env` files are ignored, so no secrets go with it.
+2. In Coolify: **New resource → your repository**, build pack **Docker Compose**, Base Directory `/`, Docker Compose Location `/docker-compose.coolify.yml`.
+3. Under **Domains**, give two services a domain (Coolify suggests generated ones):
+   - `web`: the dashboard, e.g. `https://sitewatch.example.com:3000` (the `:3000` is the container port Coolify routes to);
+   - `server`: the API, e.g. `https://sitewatch-api.example.com:4000`. It must be public: visitors' browsers load `/snippet.js` and send `/ingest/*` there.
+4. Optional, under **Environment Variables**: `ALERT_WEBHOOK_URL`, `DASHBOARD_TIMEZONE` (default `UTC`), `FAILURE_THRESHOLD`, `RETENTION_DAYS`, `ALERT_ON_NEW_ERRORS`, `MAX_BROWSER_CHECKS`. The database password, admin token and Better Auth secret are generated by Coolify (`SERVICE_PASSWORD_POSTGRES`, `SERVICE_HEX_64_ADMINTOKEN`, `SERVICE_HEX_64_AUTHSECRET`) and kept between deployments.
+5. Deploy. The server runs the migrations on start, and the dashboard waits for it. Open the dashboard's domain to create the first admin.
+
+The database lives in the `sitewatch-db` volume, so redeploys keep it. The server container gets 512 MB of shared memory for Chromium. To build and run the same stack on your own machine, give it values for the `SERVICE_*` variables in an env file and publish ports with an override file, for example `docker compose --env-file my.env -f docker-compose.coolify.yml -f ports.yml up -d --build`.
+
+## Deploying
+
+- Run `npm run build && npm start` in both folders, behind HTTPS, so passwords and session cookies aren't sent in clear text.
+- The browser only needs `/snippet.js` and `/ingest/*` from the API. In your reverse proxy, expose just those publicly and keep `/api/*` reachable only from the Next.js server. The admin API is token-protected, but there's no reason to leave it open.
+- The ingest endpoints are guarded by the site's public key (visible in page source), an `Origin` check, a per-site rate limit (600 page views and 120 errors per minute) and input clamping. That keeps accidents and casual spam out; it won't stop someone determined to send fake data.
+- Run one instance of the server. The scheduler claims work with `FOR UPDATE SKIP LOCKED`, so a second instance won't double-check sites, but the rate limiter and key cache are per process.
+
+## Good to know
+
+- Only the initial page load is measured. Client-side route changes in a single-page app are not.
+- Timings are sent once, when the page is first hidden or closed, so interactions after a visitor switches tabs aren't included.
+- INP is approximated by the slowest interaction on the page.
+- Query strings and fragments are removed from URLs in the browser and again on the server. Numeric and UUID path segments are collapsed (`/blog/123` becomes `/blog/:id`) so the per-page table stays readable.
+- Errors are grouped by message (digits ignored) plus the top stack frame without line numbers. Bundles that rename files on every deploy start new groups after each release. Source maps are not applied.
+- The checker runs from the machine hosting the API. A network problem on that machine looks like every site being down; for stronger confidence, run a second checker elsewhere.
+
+## Ideas for later
+
+Email alerts, per-site webhooks, source-map support, TLS certificate expiry warnings, a public status page, multi-region checks, and soft-navigation tracking for single-page apps.

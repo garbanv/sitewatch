@@ -1,0 +1,69 @@
+import type {
+  ChecksResponse,
+  Endpoint,
+  EndpointInput,
+  ErrorsResponse,
+  Incident,
+  RangeKey,
+  RumResponse,
+  SiteDetail,
+  SiteInput,
+  SiteSummary,
+} from './types';
+
+const API_URL = (process.env.API_URL ?? 'http://localhost:4000').replace(/\/+$/, '');
+
+export class ApiError extends Error {
+  constructor(
+    public readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+/** Calls the Express API with the admin token. Only ever runs on the Next.js server. */
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const token = process.env.ADMIN_TOKEN;
+  if (!token) throw new Error('ADMIN_TOKEN is not set');
+
+  const headers: Record<string, string> = { authorization: `Bearer ${token}` };
+  if (init.body) headers['content-type'] = 'application/json';
+
+  const res = await fetch(`${API_URL}${path}`, { ...init, headers, cache: 'no-store' });
+
+  if (!res.ok) {
+    let message = res.statusText || `HTTP ${res.status}`;
+    try {
+      const body = (await res.json()) as { error?: string };
+      if (body.error) message = body.error;
+    } catch {
+      // response had no JSON body
+    }
+    throw new ApiError(res.status, message);
+  }
+  if (res.status === 204) return undefined as T;
+  return (await res.json()) as T;
+}
+
+export const api = {
+  listSites: () => request<SiteSummary[]>('/api/sites'),
+  getSite: (id: string) => request<SiteDetail>(`/api/sites/${id}`),
+  createSite: (input: SiteInput) =>
+    request<SiteDetail>('/api/sites', { method: 'POST', body: JSON.stringify(input) }),
+  updateSite: (id: string, input: Partial<SiteInput>) =>
+    request<SiteDetail>(`/api/sites/${id}`, { method: 'PATCH', body: JSON.stringify(input) }),
+  deleteSite: (id: string) => request<void>(`/api/sites/${id}`, { method: 'DELETE' }),
+  checks: (id: string, range: RangeKey) => request<ChecksResponse>(`/api/sites/${id}/checks?range=${range}`),
+  rum: (id: string, range: RangeKey) => request<RumResponse>(`/api/sites/${id}/rum?range=${range}`),
+  errors: (id: string, range: RangeKey) => request<ErrorsResponse>(`/api/sites/${id}/errors?range=${range}`),
+  incidents: (id: string) => request<Incident[]>(`/api/sites/${id}/incidents`),
+  endpoints: (id: string, range: RangeKey) =>
+    request<{ range: RangeKey; endpoints: Endpoint[] }>(`/api/sites/${id}/endpoints?range=${range}`),
+  createEndpoint: (siteId: string, input: EndpointInput) =>
+    request<Endpoint>(`/api/sites/${siteId}/endpoints`, { method: 'POST', body: JSON.stringify(input) }),
+  updateEndpoint: (siteId: string, endpointId: string, input: EndpointInput) =>
+    request<Endpoint>(`/api/sites/${siteId}/endpoints/${endpointId}`, { method: 'PATCH', body: JSON.stringify(input) }),
+  deleteEndpoint: (siteId: string, endpointId: string) =>
+    request<void>(`/api/sites/${siteId}/endpoints/${endpointId}`, { method: 'DELETE' }),
+};

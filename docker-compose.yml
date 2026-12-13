@@ -1,0 +1,16 @@
+# Local PostgreSQL for development. Matches DATABASE_URL in server/.env.example.
+services:
+  db:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: sitewatch
+      POSTGRES_PASSWORD: sitewatch
+      POSTGRES_DB: sitewatch
+    ports:
+      - '5432:5432'
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+volumes:
+  pgdata:

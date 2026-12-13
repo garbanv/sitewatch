@@ -1,0 +1,625 @@
+import express, { type Request, Router } from 'express';
+import { requireAdmin } from '../auth.js';
+import { config } from '../config.js';
+import { query, queryOne } from '../db.js';
+import { parseAssertions } from '../assertions.js';
+import type { Endpoint, HttpMethod, Site } from '../types.js';
+
+/** Admin API used by the Next.js dashboard. Every route requires the ADMIN_TOKEN. */
+export const adminRouter = Router();
+adminRouter.use(requireAdmin);
+adminRouter.use(express.json({ limit: '16kb' }));
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+adminRouter.param('endpointId', (_req, res, next, id) => {
+  if (!UUID.test(id)) {
+    res.status(404).json({ error: 'not found' });
+    return;
+  }
+  next();
+});
+
+adminRouter.param('id', (_req, res, next, id) => {
+  if (!UUID.test(id)) {
+    res.status(404).json({ error: 'not found' });
+    return;
+  }
+  next();
+});
+
+// ---- helpers --------------------------------------------------------------------------------
+
+const RANGES = {
+  '1h': { interval: '1 hour', bucket: '1 minute', bucketMs: 60_000 },
+  '24h': { interval: '24 hours', bucket: '15 minutes', bucketMs: 15 * 60_000 },
+  '7d': { interval: '7 days', bucket: '1 hour', bucketMs: 60 * 60_000 },
+  '30d': { interval: '30 days', bucket: '6 hours', bucketMs: 6 * 60 * 60_000 },
+} as const;
+type RangeKey = keyof typeof RANGES;
+
+function rangeOf(req: Request) {
+  const raw = req.query.range;
+  const key: RangeKey = typeof raw === 'string' && Object.hasOwn(RANGES, raw) ? (raw as RangeKey) : '24h';
+  return { key, ...RANGES[key] };
+}
+
+function withSnippet(site: Site) {
+  const snippet = `<script defer src="${config.publicUrl}/snippet.js" data-key="${site.public_key}"></script>`;
+  return { ...site, snippet };
+}
+
+interface SiteInput {
+  name: string;
+  url: string;
+  enabled: boolean;
+  check_interval_seconds: number;
+  timeout_ms: number;
+  expected_status: number | null;
+  keyword: string | null;
+  lcp_threshold_ms: number;
+  browser_check: boolean;
+  wait_for_selector: string | null;
+  fail_on_page_errors: boolean;
+  check_page: boolean;
+}
+
+function parseSiteInput(body: unknown, requireAll: boolean): { value: Partial<SiteInput> } | { error: string } {
+  if (typeof body !== 'object' || body === null) return { error: 'body must be a JSON object' };
+  const b = body as Record<string, unknown>;
+  const out: Partial<SiteInput> = {};
+
+  if (b.name !== undefined || requireAll) {
+    if (typeof b.name !== 'string' || !b.name.trim() || b.name.trim().length > 100) {
+      return { error: 'name must be 1-100 characters' };
+    }
+    out.name = b.name.trim();
+  }
+
+  if (b.url !== undefined || requireAll) {
+    if (typeof b.url !== 'string') return { error: 'url is required' };
+    let parsed: URL;
+    try {
+      parsed = new URL(b.url.trim());
+    } catch {
+      return { error: 'url is not a valid URL' };
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return { error: 'url must start with http:// or https://' };
+    }
+    out.url = parsed.toString();
+  }
+
+  const integer = (key: 'check_interval_seconds' | 'timeout_ms' | 'lcp_threshold_ms', min: number, max: number) => {
+    const v = b[key];
+    if (v === undefined) return null;
+    if (typeof v !== 'number' || !Number.isInteger(v) || v < min || v > max) {
+      return `${key} must be an integer between ${min} and ${max}`;
+    }
+    out[key] = v;
+    return null;
+  };
+  const intError =
+    integer('check_interval_seconds', 15, 2_592_000) ?? integer('timeout_ms', 1000, 60_000) ?? integer('lcp_threshold_ms', 500, 30_000);
+  if (intError) return { error: intError };
+
+  if (b.expected_status !== undefined) {
+    if (b.expected_status === null) {
+      out.expected_status = null;
+    } else if (typeof b.expected_status === 'number' && Number.isInteger(b.expected_status) && b.expected_status >= 100 && b.expected_status <= 599) {
+      out.expected_status = b.expected_status;
+    } else {
+      return { error: 'expected_status must be an HTTP status code (100-599) or null' };
+    }
+  }
+
+  if (b.keyword !== undefined) {
+    if (b.keyword === null || b.keyword === '') {
+      out.keyword = null;
+    } else if (typeof b.keyword === 'string' && b.keyword.length <= 200) {
+      out.keyword = b.keyword;
+    } else {
+      return { error: 'keyword must be a string of at most 200 characters' };
+    }
+  }
+
+  for (const key of ['enabled', 'browser_check', 'fail_on_page_errors', 'check_page'] as const) {
+    if (b[key] === undefined) continue;
+    if (typeof b[key] !== 'boolean') return { error: `${key} must be true or false` };
+    out[key] = b[key];
+  }
+
+  if (b.wait_for_selector !== undefined) {
+    if (b.wait_for_selector === null || (typeof b.wait_for_selector === 'string' && !b.wait_for_selector.trim())) {
+      out.wait_for_selector = null;
+    } else if (typeof b.wait_for_selector === 'string' && b.wait_for_selector.trim().length <= 300) {
+      out.wait_for_selector = b.wait_for_selector.trim();
+    } else {
+      return { error: 'wait_for_selector must be a CSS selector of at most 300 characters' };
+    }
+  }
+
+  return { value: out };
+}
+
+// ---- sites ----------------------------------------------------------------------------------
+
+adminRouter.get('/sites', async (_req, res) => {
+  const rows = await query(`
+    SELECT s.id, s.name, s.url, s.enabled, s.status, s.perf_state, s.check_interval_seconds,
+           s.last_checked_at, s.lcp_threshold_ms,
+           c.uptime_pct, c.avg_response_ms,
+           r.lcp_p75_ms,
+           p.pulse,
+           (SELECT count(*)::int FROM error_events e
+             WHERE e.site_id = s.id AND e.received_at > now() - interval '24 hours') AS errors_24h
+    FROM sites s
+    LEFT JOIN LATERAL (
+      -- 48 half-hour buckets ending with the current one, for the dashboard's 24h strip
+      SELECT json_agg(json_build_object('t', b.t, 'total', b.total, 'ok', b.ok_count) ORDER BY b.t) AS pulse
+      FROM (
+        SELECT date_bin('30 minutes', checked_at, TIMESTAMPTZ '2001-01-01 00:00:00+00') AS t,
+               count(*)::int AS total,
+               (count(*) FILTER (WHERE ok))::int AS ok_count
+        FROM checks
+        WHERE site_id = s.id
+          AND checked_at >= date_bin('30 minutes', now(), TIMESTAMPTZ '2001-01-01 00:00:00+00') - interval '1410 minutes'
+        GROUP BY 1
+      ) b
+    ) p ON true
+    LEFT JOIN LATERAL (
+      SELECT (100.0 * count(*) FILTER (WHERE ok) / NULLIF(count(*), 0))::float8 AS uptime_pct,
+             (avg(response_ms) FILTER (WHERE ok))::float8 AS avg_response_ms
+      FROM checks WHERE site_id = s.id AND checked_at > now() - interval '24 hours'
+    ) c ON true
+    LEFT JOIN LATERAL (
+      SELECT (percentile_cont(0.75) WITHIN GROUP (ORDER BY lcp_ms))::float8 AS lcp_p75_ms
+      FROM rum_events WHERE site_id = s.id AND lcp_ms IS NOT NULL AND received_at > now() - interval '24 hours'
+    ) r ON true
+    ORDER BY lower(s.name)`);
+  res.json(rows);
+});
+
+adminRouter.post('/sites', async (req, res) => {
+  const parsed = parseSiteInput(req.body, true);
+  if ('error' in parsed) {
+    res.status(400).json({ error: parsed.error });
+    return;
+  }
+  const v = parsed.value;
+  const site = await queryOne<Site>(
+    `INSERT INTO sites (name, url, enabled, check_interval_seconds, timeout_ms, expected_status, keyword, lcp_threshold_ms,
+                        browser_check, wait_for_selector, fail_on_page_errors, check_page)
+     VALUES ($1, $2, COALESCE($3, true), COALESCE($4, 60), COALESCE($5, 10000), $6, $7, COALESCE($8, 4000),
+             COALESCE($9, false), $10, COALESCE($11, false), COALESCE($12, true))
+     RETURNING *`,
+    [
+      v.name,
+      v.url,
+      v.enabled ?? null,
+      v.check_interval_seconds ?? null,
+      v.timeout_ms ?? null,
+      v.expected_status ?? null,
+      v.keyword ?? null,
+      v.lcp_threshold_ms ?? null,
+      v.browser_check ?? null,
+      v.wait_for_selector ?? null,
+      v.fail_on_page_errors ?? null,
+      v.check_page ?? null,
+    ],
+  );
+  res.status(201).json(withSnippet(site as Site));
+});
+
+adminRouter.get('/sites/:id', async (req, res) => {
+  const site = await queryOne<Site>('SELECT * FROM sites WHERE id = $1', [req.params.id]);
+  if (!site) {
+    res.status(404).json({ error: 'not found' });
+    return;
+  }
+  res.json(withSnippet(site));
+});
+
+adminRouter.patch('/sites/:id', async (req, res) => {
+  const parsed = parseSiteInput(req.body, false);
+  if ('error' in parsed) {
+    res.status(400).json({ error: parsed.error });
+    return;
+  }
+  // Column names come from parseSiteInput's fixed set of keys, never from the request itself
+  const columns = Object.keys(parsed.value);
+  if (columns.length === 0) {
+    res.status(400).json({ error: 'nothing to update' });
+    return;
+  }
+  const assignments = columns.map((column, i) => `${column} = $${i + 2}`);
+  const values = columns.map((column) => parsed.value[column as keyof SiteInput]);
+
+  // Resetting last_checked_at makes the next scheduler tick re-check the site right away
+  const site = await queryOne<Site>(
+    `UPDATE sites SET ${assignments.join(', ')}, last_checked_at = NULL WHERE id = $1 RETURNING *`,
+    [req.params.id, ...values],
+  );
+  if (!site) {
+    res.status(404).json({ error: 'not found' });
+    return;
+  }
+  res.json(withSnippet(site));
+});
+
+adminRouter.delete('/sites/:id', async (req, res) => {
+  const deleted = await query('DELETE FROM sites WHERE id = $1 RETURNING id', [req.params.id]);
+  if (deleted.length === 0) {
+    res.status(404).json({ error: 'not found' });
+    return;
+  }
+  res.status(204).end();
+});
+
+// ---- uptime checks --------------------------------------------------------------------------
+
+adminRouter.get('/sites/:id/checks', async (req, res) => {
+  const range = rangeOf(req);
+  const id = req.params.id;
+
+  const summary = await queryOne(
+    `SELECT count(*)::int AS total,
+            (100.0 * count(*) FILTER (WHERE ok) / NULLIF(count(*), 0))::float8 AS uptime_pct,
+            (avg(response_ms) FILTER (WHERE ok))::float8 AS avg_ms,
+            (percentile_cont(0.95) WITHIN GROUP (ORDER BY response_ms) FILTER (WHERE ok))::float8 AS p95_ms
+     FROM checks WHERE site_id = $1 AND checked_at > now() - $2::interval`,
+    [id, range.interval],
+  );
+
+  const series = await query(
+    `SELECT date_bin($3::interval, checked_at, TIMESTAMPTZ '2001-01-01 00:00:00+00') AS t,
+            count(*)::int AS total,
+            (count(*) FILTER (WHERE ok))::int AS ok_count,
+            (avg(response_ms) FILTER (WHERE ok))::float8 AS avg_ms,
+            max(response_ms)::int AS max_ms
+     FROM checks WHERE site_id = $1 AND checked_at > now() - $2::interval
+     GROUP BY 1 ORDER BY 1`,
+    [id, range.interval, range.bucket],
+  );
+
+  const recentFailures = await query(
+    `SELECT checked_at, status_code, response_ms, error, details
+     FROM checks WHERE site_id = $1 AND NOT ok AND checked_at > now() - $2::interval
+     ORDER BY checked_at DESC LIMIT 10`,
+    [id, range.interval],
+  );
+
+  // What the most recent browser check saw, passed or not, so warnings show even while the site is up
+  const latestBrowserCheck = await queryOne(
+    `SELECT checked_at, ok, status_code, response_ms, error, details
+     FROM checks WHERE site_id = $1 AND details IS NOT NULL
+     ORDER BY checked_at DESC LIMIT 1`,
+    [id],
+  );
+
+  res.json({
+    range: range.key,
+    bucket_ms: range.bucketMs,
+    summary,
+    series,
+    recent_failures: recentFailures,
+    latest_browser_check: latestBrowserCheck,
+  });
+});
+
+adminRouter.get('/sites/:id/incidents', async (req, res) => {
+  const rows = await query(
+    `SELECT id, started_at, resolved_at, reason
+     FROM incidents WHERE site_id = $1 ORDER BY started_at DESC LIMIT 20`,
+    [req.params.id],
+  );
+  res.json(rows);
+});
+
+// ---- real user monitoring -------------------------------------------------------------------
+
+adminRouter.get('/sites/:id/rum', async (req, res) => {
+  const range = rangeOf(req);
+  const id = req.params.id;
+  const p75 = (column: string) => `(percentile_cont(0.75) WITHIN GROUP (ORDER BY ${column}))::float8`;
+
+  const summary = await queryOne(
+    `SELECT count(*)::int AS samples,
+            ${p75('ttfb_ms')} AS ttfb_p75, ${p75('fcp_ms')} AS fcp_p75, ${p75('lcp_ms')} AS lcp_p75,
+            ${p75('inp_ms')} AS inp_p75, ${p75('cls')} AS cls_p75, ${p75('load_ms')} AS load_p75
+     FROM rum_events WHERE site_id = $1 AND received_at > now() - $2::interval`,
+    [id, range.interval],
+  );
+
+  const series = await query(
+    `SELECT date_bin($3::interval, received_at, TIMESTAMPTZ '2001-01-01 00:00:00+00') AS t,
+            count(*)::int AS samples, ${p75('lcp_ms')} AS lcp_p75
+     FROM rum_events WHERE site_id = $1 AND received_at > now() - $2::interval
+     GROUP BY 1 ORDER BY 1`,
+    [id, range.interval, range.bucket],
+  );
+
+  const pages = await query(
+    `SELECT path, count(*)::int AS samples,
+            ${p75('ttfb_ms')} AS ttfb_p75, ${p75('lcp_ms')} AS lcp_p75,
+            ${p75('inp_ms')} AS inp_p75, ${p75('cls')} AS cls_p75
+     FROM rum_events WHERE site_id = $1 AND received_at > now() - $2::interval
+     GROUP BY path ORDER BY count(*) DESC LIMIT 20`,
+    [id, range.interval],
+  );
+
+  const devices = await query(
+    `SELECT device, count(*)::int AS samples, ${p75('lcp_ms')} AS lcp_p75
+     FROM rum_events WHERE site_id = $1 AND received_at > now() - $2::interval
+     GROUP BY device ORDER BY count(*) DESC`,
+    [id, range.interval],
+  );
+
+  res.json({ range: range.key, bucket_ms: range.bucketMs, summary, series, pages, devices });
+});
+
+// ---- errors ---------------------------------------------------------------------------------
+
+adminRouter.get('/sites/:id/errors', async (req, res) => {
+  const range = rangeOf(req);
+  const id = req.params.id;
+
+  const groups = await query(
+    `WITH grouped AS (
+       SELECT fingerprint, count(*)::int AS count, max(received_at) AS last_seen
+       FROM error_events
+       WHERE site_id = $1 AND received_at > now() - $2::interval
+       GROUP BY fingerprint
+       ORDER BY max(received_at) DESC
+       LIMIT 50
+     )
+     SELECT g.fingerprint, g.count, g.last_seen,
+            (SELECT min(received_at) FROM error_events x
+              WHERE x.site_id = $1 AND x.fingerprint = g.fingerprint) AS first_seen,
+            latest.message, latest.stack, latest.page_url
+     FROM grouped g
+     JOIN LATERAL (
+       SELECT message, stack, page_url FROM error_events x
+       WHERE x.site_id = $1 AND x.fingerprint = g.fingerprint
+       ORDER BY received_at DESC LIMIT 1
+     ) latest ON true
+     ORDER BY g.last_seen DESC`,
+    [id, range.interval],
+  );
+
+  const series = await query(
+    `SELECT date_bin($3::interval, received_at, TIMESTAMPTZ '2001-01-01 00:00:00+00') AS t, count(*)::int AS count
+     FROM error_events WHERE site_id = $1 AND received_at > now() - $2::interval
+     GROUP BY 1 ORDER BY 1`,
+    [id, range.interval, range.bucket],
+  );
+
+  const total = groups.reduce((sum, g) => sum + (g.count as number), 0);
+  res.json({ range: range.key, bucket_ms: range.bucketMs, total, groups, series });
+});
+
+// ---- API endpoints ------------------------------------------------------------------------------
+
+/** Header values are secrets (tokens, keys): the dashboard only ever sees this in their place. */
+export const MASK = '••••••';
+const METHODS: HttpMethod[] = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'];
+const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
+const MAX_ENDPOINTS_PER_SITE = 50;
+
+interface EndpointInput {
+  name: string;
+  method: HttpMethod;
+  url: string;
+  headers: Record<string, string>;
+  body: string | null;
+  expected_status: number | null;
+  assertions: string[];
+  max_response_ms: number | null;
+  enabled: boolean;
+}
+
+function maskHeaders(headers: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(Object.keys(headers).map((name) => [name, MASK]));
+}
+
+function publicEndpoint<T extends { headers: Record<string, string> }>(endpoint: T): T {
+  return { ...endpoint, headers: maskHeaders(endpoint.headers) };
+}
+
+/**
+ * Validates a create (requireAll) or partial update. `existingHeaders` lets a masked value
+ * coming back from the dashboard keep the stored secret.
+ */
+function parseEndpointInput(
+  body: unknown,
+  requireAll: boolean,
+  existingHeaders: Record<string, string> = {},
+): { value: Partial<EndpointInput> } | { error: string } {
+  if (typeof body !== 'object' || body === null) return { error: 'body must be a JSON object' };
+  const b = body as Record<string, unknown>;
+  const out: Partial<EndpointInput> = {};
+
+  if (b.name !== undefined || requireAll) {
+    if (typeof b.name !== 'string' || !b.name.trim() || b.name.trim().length > 100) return { error: 'name must be 1-100 characters' };
+    out.name = b.name.trim();
+  }
+  if (b.method !== undefined) {
+    if (typeof b.method !== 'string' || !METHODS.includes(b.method.toUpperCase() as HttpMethod)) {
+      return { error: `method must be one of ${METHODS.join(', ')}` };
+    }
+    out.method = b.method.toUpperCase() as HttpMethod;
+  }
+  if (b.url !== undefined || requireAll) {
+    if (typeof b.url !== 'string') return { error: 'url is required' };
+    let parsed: URL;
+    try {
+      parsed = new URL(b.url.trim());
+    } catch {
+      return { error: 'url is not a valid URL' };
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return { error: 'url must start with http:// or https://' };
+    out.url = parsed.toString();
+  }
+  if (b.headers !== undefined) {
+    if (typeof b.headers !== 'object' || b.headers === null || Array.isArray(b.headers)) {
+      return { error: 'headers must be an object of name: value' };
+    }
+    const entries = Object.entries(b.headers as Record<string, unknown>);
+    if (entries.length > 20) return { error: 'at most 20 headers' };
+    const headers: Record<string, string> = {};
+    for (const [name, value] of entries) {
+      if (!HEADER_NAME.test(name)) return { error: `"${name}" is not a valid header name` };
+      if (typeof value !== 'string' || value.length > 4000 || /[\r\n]/.test(value)) {
+        return { error: `header ${name} must be a single line of at most 4000 characters` };
+      }
+      if (value === MASK) {
+        const kept = Object.entries(existingHeaders).find(([n]) => n.toLowerCase() === name.toLowerCase());
+        if (!kept) return { error: `enter a value for header ${name}` };
+        headers[name] = kept[1];
+      } else {
+        headers[name] = value;
+      }
+    }
+    out.headers = headers;
+  }
+  if (b.body !== undefined) {
+    if (b.body === null || b.body === '') out.body = null;
+    else if (typeof b.body === 'string' && b.body.length <= 20_000) out.body = b.body;
+    else return { error: 'body must be text of at most 20000 characters' };
+  }
+  if (b.expected_status !== undefined) {
+    if (b.expected_status === null) out.expected_status = null;
+    else if (typeof b.expected_status === 'number' && Number.isInteger(b.expected_status) && b.expected_status >= 100 && b.expected_status <= 599) {
+      out.expected_status = b.expected_status;
+    } else return { error: 'expected_status must be an HTTP status code (100-599) or null' };
+  }
+  if (b.max_response_ms !== undefined) {
+    if (b.max_response_ms === null) out.max_response_ms = null;
+    else if (typeof b.max_response_ms === 'number' && Number.isInteger(b.max_response_ms) && b.max_response_ms >= 50 && b.max_response_ms <= 60_000) {
+      out.max_response_ms = b.max_response_ms;
+    } else return { error: 'max_response_ms must be between 50 and 60000, or null' };
+  }
+  if (b.assertions !== undefined) {
+    if (!Array.isArray(b.assertions) || b.assertions.length > 20 || b.assertions.some((a) => typeof a !== 'string' || a.length > 300)) {
+      return { error: 'assertions must be a list of at most 20 lines of up to 300 characters' };
+    }
+    const lines = (b.assertions as string[]).map((a) => a.trim()).filter(Boolean);
+    const parsed = parseAssertions(lines);
+    if ('error' in parsed) return { error: parsed.error };
+    out.assertions = lines;
+  }
+  if (b.enabled !== undefined) {
+    if (typeof b.enabled !== 'boolean') return { error: 'enabled must be true or false' };
+    out.enabled = b.enabled;
+  }
+  return { value: out };
+}
+
+/** Makes the next scheduler tick check the site (and its endpoints) right away. */
+async function checkSoon(siteId: string): Promise<void> {
+  await query('UPDATE sites SET last_checked_at = NULL WHERE id = $1', [siteId]);
+}
+
+adminRouter.get('/sites/:id/endpoints', async (req, res) => {
+  const range = rangeOf(req);
+  const rows = await query<Endpoint & { checks: number; uptime_pct: number | null; avg_ms: number | null }>(
+    `SELECT e.*, c.checks, c.uptime_pct, c.avg_ms
+     FROM endpoints e
+     LEFT JOIN LATERAL (
+       SELECT count(*)::int AS checks,
+              (100.0 * count(*) FILTER (WHERE ok) / NULLIF(count(*), 0))::float8 AS uptime_pct,
+              (avg(response_ms) FILTER (WHERE ok))::float8 AS avg_ms
+       FROM endpoint_checks WHERE endpoint_id = e.id AND checked_at > now() - $2::interval
+     ) c ON true
+     WHERE e.site_id = $1
+     ORDER BY e.created_at`,
+    [req.params.id, range.interval],
+  );
+  res.json({ range: range.key, endpoints: rows.map(publicEndpoint) });
+});
+
+adminRouter.post('/sites/:id/endpoints', async (req, res) => {
+  const site = await queryOne('SELECT id FROM sites WHERE id = $1', [req.params.id]);
+  if (!site) {
+    res.status(404).json({ error: 'not found' });
+    return;
+  }
+  const count = await queryOne<{ n: number }>('SELECT count(*)::int AS n FROM endpoints WHERE site_id = $1', [req.params.id]);
+  if ((count?.n ?? 0) >= MAX_ENDPOINTS_PER_SITE) {
+    res.status(400).json({ error: `a site can have at most ${MAX_ENDPOINTS_PER_SITE} endpoints` });
+    return;
+  }
+  const parsed = parseEndpointInput(req.body, true);
+  if ('error' in parsed) {
+    res.status(400).json({ error: parsed.error });
+    return;
+  }
+  const v = parsed.value;
+  const endpoint = await queryOne<Endpoint>(
+    `INSERT INTO endpoints (site_id, name, method, url, headers, body, expected_status, assertions, max_response_ms, enabled)
+     VALUES ($1, $2, COALESCE($3, 'GET'), $4, COALESCE($5::jsonb, '{}'::jsonb), $6, $7, COALESCE($8::jsonb, '[]'::jsonb), $9, COALESCE($10, true))
+     RETURNING *`,
+    [
+      req.params.id,
+      v.name,
+      v.method ?? null,
+      v.url,
+      v.headers ? JSON.stringify(v.headers) : null,
+      v.body ?? null,
+      v.expected_status ?? null,
+      v.assertions ? JSON.stringify(v.assertions) : null,
+      v.max_response_ms ?? null,
+      v.enabled ?? null,
+    ],
+  );
+  await checkSoon(req.params.id);
+  res.status(201).json(publicEndpoint(endpoint as Endpoint));
+});
+
+adminRouter.patch('/sites/:id/endpoints/:endpointId', async (req, res) => {
+  const existing = await queryOne<Endpoint>('SELECT * FROM endpoints WHERE id = $1 AND site_id = $2', [
+    req.params.endpointId,
+    req.params.id,
+  ]);
+  if (!existing) {
+    res.status(404).json({ error: 'not found' });
+    return;
+  }
+  const parsed = parseEndpointInput(req.body, false, existing.headers);
+  if ('error' in parsed) {
+    res.status(400).json({ error: parsed.error });
+    return;
+  }
+  // Column names come from parseEndpointInput's fixed set of keys, never from the request itself
+  const columns = Object.keys(parsed.value) as (keyof EndpointInput)[];
+  if (columns.length === 0) {
+    res.status(400).json({ error: 'nothing to update' });
+    return;
+  }
+  const values = columns.map((c) => {
+    const value = parsed.value[c];
+    return c === 'headers' || c === 'assertions' ? JSON.stringify(value) : value;
+  });
+  const assignments = columns.map((c, i) => `${c} = $${i + 2}`);
+  // The failure count starts over with new settings; the up/down state stays until the next check
+  const endpoint = await queryOne<Endpoint>(
+    `UPDATE endpoints SET ${assignments.join(', ')}, consecutive_failures = 0
+     WHERE id = $1 RETURNING *`,
+    [req.params.endpointId, ...values],
+  );
+  await checkSoon(req.params.id);
+  res.json(publicEndpoint(endpoint as Endpoint));
+});
+
+adminRouter.delete('/sites/:id/endpoints/:endpointId', async (req, res) => {
+  const deleted = await query('DELETE FROM endpoints WHERE id = $1 AND site_id = $2 RETURNING id', [
+    req.params.endpointId,
+    req.params.id,
+  ]);
+  if (deleted.length === 0) {
+    res.status(404).json({ error: 'not found' });
+    return;
+  }
+  await checkSoon(req.params.id);
+  res.status(204).end();
+});

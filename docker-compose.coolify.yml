@@ -1,0 +1,81 @@
+# Production stack for Coolify (Docker Compose build pack).
+#
+# In Coolify: New resource > your Git repository > Build pack "Docker Compose",
+# Base Directory "/", Docker Compose Location "/docker-compose.coolify.yml".
+#
+# Coolify fills in the SERVICE_* variables itself:
+#   SERVICE_URL_WEB_3000 / SERVICE_URL_SERVER_4000  public https URLs, routed to those container ports
+#   SERVICE_PASSWORD_POSTGRES                       database password
+#   SERVICE_HEX_64_ADMINTOKEN                       token the dashboard uses to call the API
+#   SERVICE_HEX_64_AUTHSECRET                       Better Auth secret that signs session cookies
+# They are generated once and kept between deployments. Everything else has a default and can be
+# changed under Environment Variables.
+#
+# The server's domain must be public: visitors' browsers load /snippet.js and send /ingest/* there.
+# Its /api/* routes are also reachable there, protected by the 64-character admin token.
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: sitewatch
+      POSTGRES_PASSWORD: ${SERVICE_PASSWORD_POSTGRES}
+      POSTGRES_DB: sitewatch
+    volumes:
+      - sitewatch-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U sitewatch -d sitewatch']
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  server:
+    build:
+      context: ./server
+    environment:
+      - SERVICE_URL_SERVER_4000
+      - PORT=4000
+      - PUBLIC_URL=${SERVICE_URL_SERVER}
+      - DATABASE_URL=postgres://sitewatch:${SERVICE_PASSWORD_POSTGRES}@db:5432/sitewatch
+      - ADMIN_TOKEN=${SERVICE_HEX_64_ADMINTOKEN}
+      - ALERT_WEBHOOK_URL=${ALERT_WEBHOOK_URL:-}
+      - FAILURE_THRESHOLD=${FAILURE_THRESHOLD:-2}
+      - RETENTION_DAYS=${RETENTION_DAYS:-30}
+      - ALERT_ON_NEW_ERRORS=${ALERT_ON_NEW_ERRORS:-false}
+      - MAX_BROWSER_CHECKS=${MAX_BROWSER_CHECKS:-2}
+    # Chromium uses shared memory; Docker's 64 MB default makes browser checks crash
+    shm_size: 512mb
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD', 'node', '-e', "fetch('http://127.0.0.1:4000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      start_period: 30s
+      retries: 5
+
+  web:
+    build:
+      context: ./web
+    environment:
+      - SERVICE_URL_WEB_3000
+      - API_URL=http://server:4000
+      - ADMIN_TOKEN=${SERVICE_HEX_64_ADMINTOKEN}
+      - DATABASE_URL=postgres://sitewatch:${SERVICE_PASSWORD_POSTGRES}@db:5432/sitewatch
+      - BETTER_AUTH_SECRET=${SERVICE_HEX_64_AUTHSECRET}
+      - BETTER_AUTH_URL=${SERVICE_URL_WEB}
+      - DASHBOARD_TIMEZONE=${DASHBOARD_TIMEZONE:-UTC}
+    depends_on:
+      # The server runs the database migrations, including the sign-in tables
+      server:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD', 'node', '-e', "fetch('http://127.0.0.1:3000/api/auth/ok').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      start_period: 30s
+      retries: 5
+
+volumes:
+  sitewatch-db:

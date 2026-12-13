@@ -1,0 +1,233 @@
+import { sendAlert } from './alerts.js';
+import { config } from './config.js';
+import { pool } from './db.js';
+import { runBrowserCheck } from './browser-check.js';
+import type { CheckResult, Endpoint, Site, SiteStatus } from './types.js';
+
+export type { CheckResult } from './types.js';
+
+type CheckTarget = Pick<
+  Site,
+  'url' | 'timeout_ms' | 'expected_status' | 'keyword' | 'browser_check' | 'wait_for_selector' | 'fail_on_page_errors'
+>;
+
+/** Checks the site once, with a real browser or a plain HTTP request. Never throws. */
+export function runCheck(site: CheckTarget): Promise<CheckResult> {
+  return site.browser_check ? runBrowserCheck(site) : runHttpCheck(site);
+}
+
+/** Requests the URL once and decides whether the site is healthy. Never throws. */
+async function runHttpCheck(site: CheckTarget): Promise<CheckResult> {
+  const started = performance.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), site.timeout_ms);
+
+  try {
+    const res = await fetch(site.url, {
+      redirect: 'follow',
+      signal: controller.signal,
+      headers: { 'user-agent': 'SiteWatch/1.0 (uptime check)', accept: 'text/html,*/*;q=0.8' },
+    });
+
+    // With a keyword we read the whole body; otherwise we stop after the headers.
+    let body = '';
+    if (site.keyword) body = await res.text();
+    else await res.body?.cancel();
+
+    const responseMs = Math.round(performance.now() - started);
+    const statusOk = site.expected_status !== null ? res.status === site.expected_status : res.ok;
+
+    if (!statusOk) {
+      return { ok: false, statusCode: res.status, responseMs, error: `Unexpected HTTP status ${res.status}` };
+    }
+    if (site.keyword && !body.includes(site.keyword)) {
+      return { ok: false, statusCode: res.status, responseMs, error: `Page does not contain "${site.keyword}"` };
+    }
+    return { ok: true, statusCode: res.status, responseMs, error: null };
+  } catch (err) {
+    if (controller.signal.aborted) {
+      return { ok: false, statusCode: null, responseMs: site.timeout_ms, error: `Timed out after ${site.timeout_ms} ms` };
+    }
+    return {
+      ok: false,
+      statusCode: null,
+      responseMs: Math.round(performance.now() - started),
+      error: describeFetchError(err),
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Node's fetch reports network problems as "fetch failed" with the real reason in `cause`. */
+function describeFetchError(err: unknown): string {
+  if (!(err instanceof Error)) return String(err);
+  const cause = (err as Error & { cause?: unknown }).cause;
+  if (cause instanceof Error) {
+    const code = (cause as NodeJS.ErrnoException).code;
+    return code ? `${code}: ${cause.message}` : cause.message;
+  }
+  return err.message;
+}
+
+function formatDuration(ms: number): string {
+  const totalMin = Math.max(1, Math.round(ms / 60_000));
+  const days = Math.floor(totalMin / 1440);
+  const hours = Math.floor((totalMin % 1440) / 60);
+  const mins = totalMin % 60;
+  return [days && `${days}d`, hours && `${hours}h`, mins && `${mins}m`].filter(Boolean).join(' ');
+}
+
+export interface EndpointRun {
+  endpoint: Pick<Endpoint, 'id' | 'name'>;
+  result: CheckResult;
+}
+
+/** One more result for a component: down after FAILURE_THRESHOLD failures in a row, up on a success. */
+function nextState(status: SiteStatus, failures: number, ok: boolean): { status: SiteStatus; failures: number } {
+  if (ok) return { status: 'up', failures: 0 };
+  const count = failures + 1;
+  return { status: count >= config.failureThreshold ? 'down' : status, failures: count };
+}
+
+interface Component {
+  label: string;
+  status: SiteStatus;
+  failures: number;
+  error: string | null;
+  /** When the current run of failures began */
+  since: () => Promise<Date | null>;
+}
+
+/**
+ * Stores one scheduler run for a site (the page check, if on, and every enabled endpoint) and
+ * moves the site through its state machine. The site is down while the page or any endpoint is
+ * down, with one incident and one alert per outage. Alerts are sent after the transaction commits.
+ */
+export async function recordRun(siteId: string, page: CheckResult | null, endpointRuns: EndpointRun[]): Promise<void> {
+  const client = await pool.connect();
+  let alert: { title: string; details: string } | null = null;
+
+  try {
+    await client.query('BEGIN');
+
+    const locked = await client.query<
+      Pick<Site, 'name' | 'url' | 'status' | 'page_status' | 'consecutive_failures' | 'check_page'>
+    >('SELECT name, url, status, page_status, consecutive_failures, check_page FROM sites WHERE id = $1 FOR UPDATE', [siteId]);
+    const site = locked.rows[0];
+    if (!site) {
+      await client.query('ROLLBACK'); // deleted while the checks were running
+      return;
+    }
+
+    // ---- the page itself
+    let pageState = { status: site.check_page ? site.page_status : ('unknown' as SiteStatus), failures: site.consecutive_failures };
+    if (page && site.check_page) {
+      await client.query(
+        'INSERT INTO checks (site_id, ok, status_code, response_ms, error, details) VALUES ($1, $2, $3, $4, $5, $6)',
+        [siteId, page.ok, page.statusCode, page.responseMs, page.error, page.details ? JSON.stringify(page.details) : null],
+      );
+      pageState = nextState(site.page_status, site.consecutive_failures, page.ok);
+    }
+
+    // ---- endpoints
+    for (const { endpoint, result } of endpointRuns) {
+      const row = await client.query<Pick<Endpoint, 'status' | 'consecutive_failures'>>(
+        'SELECT status, consecutive_failures FROM endpoints WHERE id = $1 AND site_id = $2 FOR UPDATE',
+        [endpoint.id, siteId],
+      );
+      const current = row.rows[0];
+      if (!current) continue; // deleted while it was being checked
+      const next = nextState(current.status, current.consecutive_failures, result.ok);
+      await client.query(
+        'INSERT INTO endpoint_checks (endpoint_id, ok, status_code, response_ms, error) VALUES ($1, $2, $3, $4, $5)',
+        [endpoint.id, result.ok, result.statusCode, result.responseMs, result.error],
+      );
+      await client.query(
+        `UPDATE endpoints SET status = $2, consecutive_failures = $3, last_checked_at = now(),
+                last_status_code = $4, last_response_ms = $5, last_error = $6
+         WHERE id = $1`,
+        [endpoint.id, next.status, next.failures, result.statusCode, result.responseMs, result.error],
+      );
+    }
+
+    // ---- combined state
+    const components: Component[] = [];
+    if (site.check_page) {
+      const failures = pageState.failures;
+      components.push({
+        label: 'Page',
+        status: pageState.status,
+        failures,
+        error: page?.error ?? null,
+        since: async () =>
+          (
+            await client.query<{ t: Date | null }>(
+              `SELECT min(checked_at) AS t FROM (
+                 SELECT checked_at FROM checks WHERE site_id = $1 ORDER BY checked_at DESC LIMIT $2) recent`,
+              [siteId, failures],
+            )
+          ).rows[0]?.t ?? null,
+      });
+    }
+    const endpoints = await client.query<Pick<Endpoint, 'id' | 'name' | 'status' | 'consecutive_failures' | 'last_error'>>(
+      'SELECT id, name, status, consecutive_failures, last_error FROM endpoints WHERE site_id = $1 AND enabled ORDER BY created_at',
+      [siteId],
+    );
+    for (const e of endpoints.rows) {
+      components.push({
+        label: e.name,
+        status: e.status,
+        failures: e.consecutive_failures,
+        error: e.last_error,
+        since: async () =>
+          (
+            await client.query<{ t: Date | null }>(
+              `SELECT min(checked_at) AS t FROM (
+                 SELECT checked_at FROM endpoint_checks WHERE endpoint_id = $1 ORDER BY checked_at DESC LIMIT $2) recent`,
+              [e.id, e.consecutive_failures],
+            )
+          ).rows[0]?.t ?? null,
+      });
+    }
+
+    const down = components.filter((c) => c.status === 'down');
+    const status: SiteStatus = down.length > 0 ? 'down' : components.some((c) => c.status === 'up') ? 'up' : 'unknown';
+    const reasons = down.map((c) => `${c.label}: ${c.error ?? 'check failed'}`);
+
+    if (status === 'down' && site.status !== 'down') {
+      // The incident starts at the first of the consecutive failing checks of whatever went down
+      const starts = (await Promise.all(down.map((c) => c.since()))).filter((t): t is Date => t !== null);
+      const startedAt = starts.length > 0 ? new Date(Math.min(...starts.map((t) => t.getTime()))) : new Date();
+      await client.query(
+        `INSERT INTO incidents (site_id, started_at, reason) VALUES ($1, $2, $3)
+         ON CONFLICT (site_id) WHERE resolved_at IS NULL DO NOTHING`,
+        [siteId, startedAt, reasons.join('; ').slice(0, 1000)],
+      );
+      alert = { title: `🔴 ${site.name} is down`, details: [site.url, ...reasons].join('\n') };
+    } else if (status !== 'down' && site.status === 'down') {
+      const resolved = await client.query<{ started_at: Date }>(
+        'UPDATE incidents SET resolved_at = now() WHERE site_id = $1 AND resolved_at IS NULL RETURNING started_at',
+        [siteId],
+      );
+      const startedAt = resolved.rows[0]?.started_at;
+      const downtime = startedAt ? `\nDowntime: ${formatDuration(Date.now() - startedAt.getTime())}` : '';
+      alert = { title: `✅ ${site.name} is back up`, details: `${site.url}${downtime}` };
+    }
+
+    await client.query('UPDATE sites SET status = $2, page_status = $3, consecutive_failures = $4 WHERE id = $1', [
+      siteId,
+      status,
+      pageState.status,
+      pageState.failures,
+    ]);
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
+  }
+
+  if (alert) await sendAlert(alert.title, alert.details);
+}
