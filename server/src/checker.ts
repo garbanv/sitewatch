@@ -1,4 +1,5 @@
 import { sendAlert } from './alerts.js';
+import { notifySiteStatus, type SiteStatusAlert } from './notifications.js';
 import { config } from './config.js';
 import { pool } from './db.js';
 import { runBrowserCheck } from './browser-check.js';
@@ -107,6 +108,7 @@ interface Component {
 export async function recordRun(siteId: string, page: CheckResult | null, endpointRuns: EndpointRun[]): Promise<void> {
   const client = await pool.connect();
   let alert: { title: string; details: string } | null = null;
+  let notice: SiteStatusAlert | null = null;
 
   try {
     await client.query('BEGIN');
@@ -205,6 +207,7 @@ export async function recordRun(siteId: string, page: CheckResult | null, endpoi
         [siteId, startedAt, reasons.join('; ').slice(0, 1000)],
       );
       alert = { title: `🔴 ${site.name} is down`, details: [site.url, ...reasons].join('\n') };
+      notice = { type: 'down', site: { id: siteId, name: site.name, url: site.url }, reasons, startedAt };
     } else if (status !== 'down' && site.status === 'down') {
       const resolved = await client.query<{ started_at: Date }>(
         'UPDATE incidents SET resolved_at = now() WHERE site_id = $1 AND resolved_at IS NULL RETURNING started_at',
@@ -213,6 +216,11 @@ export async function recordRun(siteId: string, page: CheckResult | null, endpoi
       const startedAt = resolved.rows[0]?.started_at;
       const downtime = startedAt ? `\nDowntime: ${formatDuration(Date.now() - startedAt.getTime())}` : '';
       alert = { title: `✅ ${site.name} is back up`, details: `${site.url}${downtime}` };
+      notice = {
+        type: 'up',
+        site: { id: siteId, name: site.name, url: site.url },
+        downtime: startedAt ? formatDuration(Date.now() - startedAt.getTime()) : null,
+      };
     }
 
     await client.query('UPDATE sites SET status = $2, page_status = $3, consecutive_failures = $4 WHERE id = $1', [
@@ -230,4 +238,5 @@ export async function recordRun(siteId: string, page: CheckResult | null, endpoi
   }
 
   if (alert) await sendAlert(alert.title, alert.details);
+  if (notice) await notifySiteStatus(notice);
 }

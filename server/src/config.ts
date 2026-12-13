@@ -22,6 +22,8 @@ export const config = {
   adminToken: required('ADMIN_TOKEN'),
   publicUrl: (process.env.PUBLIC_URL || `http://localhost:${port}`).replace(/\/+$/, ''),
   alertWebhookUrl: process.env.ALERT_WEBHOOK_URL || null,
+  /** Address of the Next.js dashboard; notifications link to the site's page there when set */
+  dashboardUrl: (process.env.DASHBOARD_URL || '').replace(/\/+$/, '') || null,
   failureThreshold: Math.max(1, int('FAILURE_THRESHOLD', 2)),
   retentionDays: Math.max(1, int('RETENTION_DAYS', 30)),
   alertOnNewErrors: process.env.ALERT_ON_NEW_ERRORS === 'true',

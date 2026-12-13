@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { Globe, LogOut, Users } from 'lucide-react';
+import { Bell, Globe, LogOut, Users } from 'lucide-react';
 import { AutoRefresh } from '@/components/AutoRefresh';
 import { TIME_ZONE } from '@/lib/format';
 import { isRole, ROLE_LABEL } from '@/lib/roles';
@@ -67,10 +67,16 @@ export default async function RootLayout({ children }: { children: React.ReactNo
               {session && (
                 <>
                   {role === 'admin' && (
-                    <Link href="/users" className="topbar-link">
-                      <Users aria-hidden="true" />
-                      Users
-                    </Link>
+                    <>
+                      <Link href="/notifications" className="topbar-link">
+                        <Bell aria-hidden="true" />
+                        Notifications
+                      </Link>
+                      <Link href="/users" className="topbar-link">
+                        <Users aria-hidden="true" />
+                        Users
+                      </Link>
+                    </>
                   )}
                   <span className="whoami" title={session.user.email}>
                     {session.user.name}

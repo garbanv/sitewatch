@@ -193,3 +193,22 @@ export interface Incident {
   resolved_at: string | null;
   reason: string | null;
 }
+
+export interface NotificationChannel {
+  id: string;
+  name: string;
+  kind: 'discord';
+  /** Masked webhook address, e.g. "discord.com/api/webhooks/123/••••Ab3x" */
+  webhook_hint: string;
+  events: string[];
+  enabled: boolean;
+  last_sent_at: string | null;
+  last_error: string | null;
+  created_at: string;
+}
+
+export interface NotificationChannelInput {
+  name?: string;
+  webhook_url?: string;
+  enabled?: boolean;
+}

@@ -4,6 +4,8 @@ import type {
   EndpointInput,
   ErrorsResponse,
   Incident,
+  NotificationChannel,
+  NotificationChannelInput,
   RangeKey,
   RumResponse,
   SiteDetail,
@@ -66,4 +68,11 @@ export const api = {
     request<Endpoint>(`/api/sites/${siteId}/endpoints/${endpointId}`, { method: 'PATCH', body: JSON.stringify(input) }),
   deleteEndpoint: (siteId: string, endpointId: string) =>
     request<void>(`/api/sites/${siteId}/endpoints/${endpointId}`, { method: 'DELETE' }),
+  notifications: () => request<NotificationChannel[]>('/api/notifications'),
+  createNotification: (input: NotificationChannelInput) =>
+    request<NotificationChannel>('/api/notifications', { method: 'POST', body: JSON.stringify(input) }),
+  updateNotification: (id: string, input: NotificationChannelInput) =>
+    request<NotificationChannel>(`/api/notifications/${id}`, { method: 'PATCH', body: JSON.stringify(input) }),
+  deleteNotification: (id: string) => request<void>(`/api/notifications/${id}`, { method: 'DELETE' }),
+  testNotification: (id: string) => request<{ ok: true }>(`/api/notifications/${id}/test`, { method: 'POST' }),
 };

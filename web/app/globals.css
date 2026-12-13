@@ -1672,3 +1672,32 @@ textarea::placeholder {
 .endpoint-uptime-low {
   color: var(--down);
 }
+
+/* ---- notifications page ---- */
+
+.channel-replace {
+  margin-top: 0.4rem;
+  font-size: 0.8125rem;
+}
+
+.channel-replace > summary {
+  width: fit-content;
+  color: var(--text-3);
+  cursor: pointer;
+}
+
+.channel-replace > form {
+  margin-top: 0.5rem;
+}
+
+.channel-replace input {
+  min-width: 18rem;
+}
+
+.channel-actions {
+  justify-content: flex-end;
+}
+
+.channel-actions .btn {
+  white-space: nowrap;
+}

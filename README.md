@@ -91,6 +91,7 @@ export default function Error({ error }: { error: Error }) {
 | `ADMIN_TOKEN` | required | Bearer token for the admin API; the dashboard sends it |
 | `PUBLIC_URL` | `http://localhost:4000` | Address browsers use to reach this API; baked into the snippet tag |
 | `PORT` | `4000` | Listen port |
+| `DASHBOARD_URL` | empty | Address of the dashboard; Discord notifications link to the site's page there |
 | `ALERT_WEBHOOK_URL` | empty | Receives `{"text": "...", "content": "..."}` on alerts (Slack, Discord, Mattermost style) |
 | `FAILURE_THRESHOLD` | `2` | Consecutive failed checks before a site counts as down |
 | `RETENTION_DAYS` | `30` | Raw checks, page views and errors older than this are deleted |
@@ -107,6 +108,14 @@ export default function Error({ error }: { error: Error }) {
 | `BETTER_AUTH_SECRET` | Long random value that signs session cookies |
 | `BETTER_AUTH_URL` | Address people open the dashboard at, e.g. `https://monitor.example.com` |
 | `DASHBOARD_TIMEZONE` | IANA time zone for displayed dates, default `UTC` |
+
+## Notifications
+
+Admins add Discord channels on the **Notifications** page: in Discord, open the channel's settings, then **Integrations → Webhooks → New Webhook → Copy Webhook URL**, and paste it there. A test message is sent straight away, and **Send test** sends another at any time.
+
+Each channel gets a message when a site goes down, naming the site, its address, when it started and what failed (for example `Products: items.length > 0 failed (got 0)`), and another when it is back up, with how long it was down. Channels can be paused, and the page shows whether the last message got through. Only Discord webhook addresses are accepted, and they are stored in the database and never shown in full again.
+
+`ALERT_WEBHOOK_URL` still works as before and receives every alert as plain text, including the slow and new-error alerts.
 
 ## How alerts work
 

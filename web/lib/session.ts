@@ -23,7 +23,7 @@ export async function requireEditor(): Promise<Session> {
 
 export async function requireAdmin(): Promise<Session> {
   const session = await requireUser();
-  if (session.user.role !== 'admin') redirect('/?error=' + encodeURIComponent('Only admins can manage users.'));
+  if (session.user.role !== 'admin') redirect('/?error=' + encodeURIComponent('Only admins can do that.'));
   return session;
 }
 

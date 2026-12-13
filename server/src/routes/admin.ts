@@ -3,6 +3,7 @@ import { requireAdmin } from '../auth.js';
 import { config } from '../config.js';
 import { query, queryOne } from '../db.js';
 import { parseAssertions } from '../assertions.js';
+import { isDiscordWebhook, maskWebhook, sendTest, type NotificationChannel } from '../notifications.js';
 import type { Endpoint, HttpMethod, Site } from '../types.js';
 
 /** Admin API used by the Next.js dashboard. Every route requires the ADMIN_TOKEN. */
@@ -622,4 +623,118 @@ adminRouter.delete('/sites/:id/endpoints/:endpointId', async (req, res) => {
   }
   await checkSoon(req.params.id);
   res.status(204).end();
+});
+
+// ---- notification channels -------------------------------------------------------------------
+
+const MAX_CHANNELS = 20;
+
+/** What the dashboard sees: the webhook address only in masked form. */
+function publicChannel(channel: NotificationChannel) {
+  const { webhook_url, ...rest } = channel;
+  return { ...rest, webhook_hint: maskWebhook(webhook_url) };
+}
+
+interface ChannelInput {
+  name: string;
+  webhook_url: string;
+  enabled: boolean;
+}
+
+function parseChannelInput(body: unknown, requireAll: boolean): { value: Partial<ChannelInput> } | { error: string } {
+  if (typeof body !== 'object' || body === null) return { error: 'body must be a JSON object' };
+  const b = body as Record<string, unknown>;
+  const out: Partial<ChannelInput> = {};
+
+  if (b.name !== undefined || requireAll) {
+    if (typeof b.name !== 'string' || !b.name.trim() || b.name.trim().length > 100) {
+      return { error: 'name must be 1-100 characters' };
+    }
+    out.name = b.name.trim();
+  }
+  if (b.webhook_url !== undefined || requireAll) {
+    const url = typeof b.webhook_url === 'string' ? b.webhook_url.trim() : '';
+    if (!isDiscordWebhook(url)) {
+      return { error: 'That is not a Discord webhook address. It starts with https://discord.com/api/webhooks/' };
+    }
+    out.webhook_url = url;
+  }
+  if (b.enabled !== undefined) {
+    if (typeof b.enabled !== 'boolean') return { error: 'enabled must be true or false' };
+    out.enabled = b.enabled;
+  }
+  return { value: out };
+}
+
+adminRouter.get('/notifications', async (_req, res) => {
+  const rows = await query<NotificationChannel>('SELECT * FROM notification_channels ORDER BY created_at');
+  res.json(rows.map(publicChannel));
+});
+
+adminRouter.post('/notifications', async (req, res) => {
+  const count = await queryOne<{ n: number }>('SELECT count(*)::int AS n FROM notification_channels');
+  if ((count?.n ?? 0) >= MAX_CHANNELS) {
+    res.status(400).json({ error: `you can have at most ${MAX_CHANNELS} notification channels` });
+    return;
+  }
+  const parsed = parseChannelInput(req.body, true);
+  if ('error' in parsed) {
+    res.status(400).json({ error: parsed.error });
+    return;
+  }
+  const v = parsed.value;
+  const channel = await queryOne<NotificationChannel>(
+    'INSERT INTO notification_channels (name, webhook_url, enabled) VALUES ($1, $2, COALESCE($3, true)) RETURNING *',
+    [v.name, v.webhook_url, v.enabled ?? null],
+  );
+  res.status(201).json(publicChannel(channel as NotificationChannel));
+});
+
+adminRouter.patch('/notifications/:id', async (req, res) => {
+  const parsed = parseChannelInput(req.body, false);
+  if ('error' in parsed) {
+    res.status(400).json({ error: parsed.error });
+    return;
+  }
+  // Column names come from parseChannelInput's fixed set of keys, never from the request itself
+  const columns = Object.keys(parsed.value) as (keyof ChannelInput)[];
+  if (columns.length === 0) {
+    res.status(400).json({ error: 'nothing to update' });
+    return;
+  }
+  const assignments = columns.map((c, i) => `${c} = $${i + 2}`);
+  // A new webhook address starts with a clean delivery record
+  const reset = columns.includes('webhook_url') ? ', last_sent_at = NULL, last_error = NULL' : '';
+  const channel = await queryOne<NotificationChannel>(
+    `UPDATE notification_channels SET ${assignments.join(', ')}${reset} WHERE id = $1 RETURNING *`,
+    [req.params.id, ...columns.map((c) => parsed.value[c])],
+  );
+  if (!channel) {
+    res.status(404).json({ error: 'not found' });
+    return;
+  }
+  res.json(publicChannel(channel));
+});
+
+adminRouter.delete('/notifications/:id', async (req, res) => {
+  const deleted = await query('DELETE FROM notification_channels WHERE id = $1 RETURNING id', [req.params.id]);
+  if (deleted.length === 0) {
+    res.status(404).json({ error: 'not found' });
+    return;
+  }
+  res.status(204).end();
+});
+
+adminRouter.post('/notifications/:id/test', async (req, res) => {
+  const channel = await queryOne<NotificationChannel>('SELECT * FROM notification_channels WHERE id = $1', [req.params.id]);
+  if (!channel) {
+    res.status(404).json({ error: 'not found' });
+    return;
+  }
+  const error = await sendTest(channel);
+  if (error) {
+    res.status(502).json({ error });
+    return;
+  }
+  res.json({ ok: true });
 });

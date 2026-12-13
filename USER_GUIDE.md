@@ -169,9 +169,20 @@ Each site page shows:
 
 ---
 
-## 8. Alerts
+## 8. Notifications and alerts
 
-If the server has a webhook configured (Slack, Discord, Mattermost style), SiteWatch posts:
+### Discord notifications (Admins)
+
+Open **Notifications** in the top bar to get a Discord message whenever a site goes down and when it is back up.
+
+1. In Discord, open the channel's settings → **Integrations** → **Webhooks** → **New Webhook**, then **Copy Webhook URL**.
+2. On the Notifications page, give it a **Name** (e.g. `#alerts`), paste the **Webhook URL**, and choose **Add and send a test**. A test message should appear in the channel.
+
+The "down" message names the site, its address, when the outage started and the error, e.g. `Products: items.length > 0 failed (got 0)`. The "back up" message says how long it was down. Each channel shows **Working**, **Failing** (with Discord's reason) or **Paused**. Use **Send test**, **Pause**/**Resume**, **Replace webhook** or **Delete** as needed. The webhook address is never shown in full again after you save it.
+
+### Server webhook
+
+If the server also has a webhook configured (`ALERT_WEBHOOK_URL`, Slack, Discord or Mattermost style), SiteWatch posts every alert there as plain text:
 
 | Alert | When |
 | --- | --- |

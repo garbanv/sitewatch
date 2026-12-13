@@ -259,3 +259,67 @@ export async function deleteUser(userId: string): Promise<void> {
   }
   redirect(usersPage('saved', 'User deleted.'));
 }
+
+// ---- notifications (admins only) ---------------------------------------------------------------
+
+const notificationsPage = (key: 'error' | 'saved', message: string) =>
+  `/notifications?${key}=${encodeURIComponent(message)}`;
+
+export async function createNotification(formData: FormData): Promise<void> {
+  await requireAdmin();
+  const name = text(formData, 'name');
+  let id: string;
+  try {
+    ({ id } = await api.createNotification({ name, webhook_url: text(formData, 'webhook_url') }));
+  } catch (err) {
+    redirect(notificationsPage('error', messageFor(err)));
+  }
+  // Send a test right away so a wrong address shows up now, not during the next outage
+  try {
+    await api.testNotification(id);
+  } catch (err) {
+    redirect(notificationsPage('error', `${name} was added, but the test message failed: ${messageFor(err)}`));
+  }
+  redirect(notificationsPage('saved', `${name} was added. A test message was sent to Discord.`));
+}
+
+export async function testNotification(id: string): Promise<void> {
+  await requireAdmin();
+  try {
+    await api.testNotification(id);
+  } catch (err) {
+    redirect(notificationsPage('error', messageFor(err)));
+  }
+  redirect(notificationsPage('saved', 'Test message sent. Check the Discord channel.'));
+}
+
+export async function setNotificationEnabled(id: string, enabled: boolean): Promise<void> {
+  await requireAdmin();
+  try {
+    await api.updateNotification(id, { enabled });
+  } catch (err) {
+    redirect(notificationsPage('error', messageFor(err)));
+  }
+  redirect(notificationsPage('saved', enabled ? 'Notifications resumed.' : 'Notifications paused.'));
+}
+
+export async function updateNotificationWebhook(id: string, formData: FormData): Promise<void> {
+  await requireAdmin();
+  try {
+    await api.updateNotification(id, { webhook_url: text(formData, 'webhook_url') });
+    await api.testNotification(id);
+  } catch (err) {
+    redirect(notificationsPage('error', messageFor(err)));
+  }
+  redirect(notificationsPage('saved', 'Webhook updated. A test message was sent to Discord.'));
+}
+
+export async function deleteNotification(id: string): Promise<void> {
+  await requireAdmin();
+  try {
+    await api.deleteNotification(id);
+  } catch (err) {
+    redirect(notificationsPage('error', messageFor(err)));
+  }
+  redirect(notificationsPage('saved', 'Notification channel deleted.'));
+}
