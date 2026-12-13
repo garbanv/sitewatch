@@ -17,6 +17,8 @@
 services:
   db:
     image: postgres:17-alpine
+    ports:
+      - "5439:5432"
     environment:
       POSTGRES_USER: sitewatch
       POSTGRES_PASSWORD: ${SERVICE_PASSWORD_POSTGRES}
@@ -36,7 +38,7 @@ services:
       - SERVICE_URL_SERVER_4000
       - PORT=4000
       - PUBLIC_URL=${SERVICE_URL_SERVER}
-      - DATABASE_URL=postgres://sitewatch:${SERVICE_PASSWORD_POSTGRES}@db:5432/sitewatch
+      - DATABASE_URL=postgres://sitewatch:${SERVICE_PASSWORD_POSTGRES}@db:5439/sitewatch
       - ADMIN_TOKEN=${SERVICE_HEX_64_ADMINTOKEN}
       - ALERT_WEBHOOK_URL=${ALERT_WEBHOOK_URL:-}
       - FAILURE_THRESHOLD=${FAILURE_THRESHOLD:-2}
@@ -62,7 +64,7 @@ services:
       - SERVICE_URL_WEB_3000
       - API_URL=http://server:4000
       - ADMIN_TOKEN=${SERVICE_HEX_64_ADMINTOKEN}
-      - DATABASE_URL=postgres://sitewatch:${SERVICE_PASSWORD_POSTGRES}@db:5432/sitewatch
+      - DATABASE_URL=postgres://sitewatch:${SERVICE_PASSWORD_POSTGRES}@db:5439/sitewatch
       - BETTER_AUTH_SECRET=${SERVICE_HEX_64_AUTHSECRET}
       - BETTER_AUTH_URL=${SERVICE_URL_WEB}
       - DASHBOARD_TIMEZONE=${DASHBOARD_TIMEZONE:-UTC}
