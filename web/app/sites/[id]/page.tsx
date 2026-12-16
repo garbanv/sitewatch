@@ -5,8 +5,10 @@ import { notFound } from 'next/navigation';
 import { CopyButton } from '@/components/CopyButton';
 import { EndpointsCard } from '@/components/Endpoints';
 import { LineChart } from '@/components/LineChart';
-import { TimingBreakdown } from '@/components/TimingBreakdown';
-import { stalledPhase } from '@/lib/phases';
+import { PhaseBar, TimingBreakdown } from '@/components/TimingBreakdown';
+import { CollectionsCard } from '@/components/Collections';
+import { pageAddress, PagesCard } from '@/components/Pages';
+import { phaseTotal, stalledPhase } from '@/lib/phases';
 import { Meter } from '@/components/Meter';
 import { Pulse, pulseSummary } from '@/components/Pulse';
 import { RangeTabs } from '@/components/RangeTabs';
@@ -29,7 +31,7 @@ import { buildSlots } from '@/lib/slots';
 import { describeInterval, formatInterval, INTERVAL_PRESETS } from '@/lib/interval';
 import { canEditSites } from '@/lib/roles';
 import { requireUser } from '@/lib/session';
-import type { ChecksResponse, Incident, SiteDetail } from '@/lib/types';
+import type { ChecksResponse, Incident, Page, SiteDetail } from '@/lib/types';
 import { type Metric, RATING_LABEL, rate } from '@/lib/vitals';
 import { deleteSite, updateSite } from '../../actions';
 
@@ -37,7 +39,7 @@ export const dynamic = 'force-dynamic';
 
 type Props = {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ range?: string; tab?: string; saved?: string; error?: string; endpoint?: string }>;
+  searchParams: Promise<{ range?: string; tab?: string; saved?: string; error?: string; endpoint?: string; done?: string }>;
 };
 
 export async function generateMetadata({ params }: Pick<Props, 'params'>): Promise<Metadata> {
@@ -75,7 +77,7 @@ export default async function SitePage({ params, searchParams }: Props) {
   const { id } = await params;
   const query = await searchParams;
   const range = parseRange(query.range);
-  const tab: SiteTab = query.tab === 'response' ? 'response' : 'overview';
+  const tab: SiteTab = query.tab === 'response' || query.tab === 'checks' ? query.tab : 'overview';
   const session = await requireUser();
   const canEdit = canEditSites(session.user.role);
 
@@ -87,12 +89,14 @@ export default async function SitePage({ params, searchParams }: Props) {
     throw err;
   }
 
-  const [checks, rum, errors, incidents, { endpoints }] = await Promise.all([
+  const [checks, rum, errors, incidents, { endpoints }, { pages }, { collections }] = await Promise.all([
     api.checks(id, range),
     api.rum(id, range),
     api.errors(id, range),
     api.incidents(id),
     api.endpoints(id, range),
+    api.pages(id, range),
+    api.collections(id),
   ]);
 
   const now = Date.now();
@@ -151,6 +155,12 @@ export default async function SitePage({ params, searchParams }: Props) {
           {query.endpoint === 'added' ? 'Endpoint added. Its first check runs within a few seconds.' : query.endpoint === 'deleted' ? 'Endpoint deleted.' : 'Endpoint saved.'}
         </p>
       )}
+      {query.done && DONE_NOTICES[query.done] && !query.error && (
+        <p className="notice tone-up" role="status">
+          <Check aria-hidden="true" />
+          {DONE_NOTICES[query.done]}
+        </p>
+      )}
       {query.error && (
         <p className="notice tone-down" role="alert">
           <CircleAlert aria-hidden="true" />
@@ -175,7 +185,13 @@ export default async function SitePage({ params, searchParams }: Props) {
 
         <SiteTabs siteId={site.id} range={range} current={tab} />
 
-        {tab === 'response' ? (
+        {tab === 'checks' ? (
+          <>
+            <PagesCard siteId={site.id} siteUrl={site.url} siteEnabled={site.enabled} pages={pages} canEdit={canEdit} period={period} />
+            <CollectionsCard siteId={site.id} siteUrl={site.url} siteEnabled={site.enabled} collections={collections} canEdit={canEdit} />
+            <EndpointsCard siteId={site.id} siteEnabled={site.enabled} endpoints={endpoints} canEdit={canEdit} period={period} />
+          </>
+        ) : tab === 'response' ? (
           <section className="card" aria-labelledby="response">
             <div className="card-head">
               <div>
@@ -213,6 +229,7 @@ export default async function SitePage({ params, searchParams }: Props) {
                 </>
               )}
             </div>
+            {pages.length > 0 && <PagesResponseTable pages={pages} siteUrl={site.url} period={period} />}
           </section>
         ) : (
         <>
@@ -281,8 +298,6 @@ export default async function SitePage({ params, searchParams }: Props) {
             </div>
           )}
         </section>
-
-        <EndpointsCard siteId={site.id} siteEnabled={site.enabled} endpoints={endpoints} canEdit={canEdit} period={period} />
 
         <section className="card" aria-labelledby="speed">
           <div className="card-head">
@@ -666,10 +681,64 @@ function LastBrowserCheck({ check }: { check: NonNullable<ChecksResponse['latest
   );
 }
 
-type SiteTab = 'overview' | 'response';
+const DONE_NOTICES: Record<string, string> = {
+  'page-added': 'Page added. Its first check runs within a few seconds.',
+  'page-saved': 'Page saved.',
+  'page-deleted': 'Page deleted.',
+  'collection-added': 'Collection added. Its source is read within a few seconds.',
+  'collection-saved': 'Collection saved. Its source is read again within a few seconds.',
+  'collection-deleted': 'Collection deleted.',
+};
+
+function PagesResponseTable({ pages, siteUrl, period }: { pages: Page[]; siteUrl: string; period: string }) {
+  return (
+    <div className="table-section">
+      <h3 className="card-title">More pages</h3>
+      <div className="table-wrap" role="region" aria-label="Response time of more pages" tabIndex={0}>
+        <table className="table">
+          <thead>
+            <tr>
+              <th scope="col">Page</th>
+              <th scope="col" className="r">
+                Average
+              </th>
+              <th scope="col" className="r">
+                Slowest 1 in 20
+              </th>
+              <th scope="col" className="phase-col">
+                Where the time goes (average)
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {pages.map((p) => {
+              const total = phaseTotal(p);
+              return (
+                <tr key={p.id}>
+                  <td>
+                    {p.name}
+                    <span className="phase-hint">{pageAddress(p.url, siteUrl)}</span>
+                  </td>
+                  <td className="r">{fmtMs(p.avg_ms)}</td>
+                  <td className="r">{fmtMs(p.p95_ms)}</td>
+                  <td className="phase-col">
+                    {total > 0 ? <PhaseBar label={`${p.name}, last ${period}`} total={total} timings={p} compact /> : <span className="muted">No passing checks yet</span>}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+type SiteTab = 'overview' | 'checks' | 'response';
 
 const SITE_TABS: { key: SiteTab; label: string }[] = [
   { key: 'overview', label: 'Overview' },
+  { key: 'checks', label: 'Pages and APIs' },
   { key: 'response', label: 'Response time' },
 ];
 

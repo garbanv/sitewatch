@@ -1,24 +1,14 @@
 import { config } from './config.js';
 import { query } from './db.js';
 import { runEndpointCheck } from './api-check.js';
-import { recordRun, runCheck, type EndpointRun } from './checker.js';
-import type { Endpoint, Site } from './types.js';
+import { recordRun, runCheck, type EndpointRun, type PageRun } from './checker.js';
+import { runCollections } from './collections.js';
+import type { Endpoint, Page, Site } from './types.js';
+import { mapLimit } from './util.js';
 
-/** Endpoints of one site are called at most this many at a time, to go easy on the API. */
+/** Endpoints and pages of one site are checked at most this many at a time, to go easy on it. */
 const ENDPOINTS_IN_PARALLEL = 5;
-
-async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
-  const results: R[] = new Array(items.length);
-  let next = 0;
-  const worker = async () => {
-    while (next < items.length) {
-      const i = next++;
-      results[i] = await fn(items[i]);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
-  return results;
-}
+const PAGES_IN_PARALLEL = 3;
 
 /**
  * Atomically claims sites whose check is due by bumping last_checked_at.
@@ -32,9 +22,11 @@ const CLAIM_SQL = `
       AND id <> ALL($2::uuid[])
       AND (last_checked_at IS NULL
            -- Browser checks are heavy, so they run at most once a minute
-           OR last_checked_at <= now() - make_interval(secs => CASE WHEN browser_check
-                                                                     THEN greatest(check_interval_seconds, 60)
-                                                                     ELSE check_interval_seconds END))
+           OR last_checked_at <= now() - make_interval(secs => CASE
+                WHEN browser_check
+                  OR EXISTS (SELECT 1 FROM pages p WHERE p.site_id = sites.id AND p.enabled AND p.browser_check)
+                THEN greatest(check_interval_seconds, 60)
+                ELSE check_interval_seconds END))
     ORDER BY last_checked_at NULLS FIRST
     LIMIT $1
     FOR UPDATE SKIP LOCKED
@@ -49,14 +41,24 @@ async function checkSite(site: Site): Promise<void> {
       'SELECT * FROM endpoints WHERE site_id = $1 AND enabled ORDER BY created_at',
       [site.id],
     );
-    const [page, endpointRuns] = await Promise.all([
+    const pages = await query<Page>('SELECT * FROM pages WHERE site_id = $1 AND enabled ORDER BY created_at', [site.id]);
+    const [page, endpointRuns, pageRuns] = await Promise.all([
       site.check_page ? runCheck(site) : Promise.resolve(null),
       mapLimit(endpoints, ENDPOINTS_IN_PARALLEL, async (endpoint): Promise<EndpointRun> => ({
         endpoint,
         result: await runEndpointCheck(endpoint, site.timeout_ms),
       })),
+      mapLimit(pages, PAGES_IN_PARALLEL, async (p): Promise<PageRun> => ({
+        page: p,
+        result: await runCheck({ ...p, timeout_ms: site.timeout_ms }),
+      })),
+      // Collections store their own results; recordRun reads their state
+      runCollections(site),
     ]);
-    await recordRun(site.id, page, endpointRuns);
+    await recordRun(site.id, page, endpointRuns, pageRuns);
+    for (const { page: p, result } of pageRuns) {
+      if (!result.ok) console.log(`[check] ${site.name} / ${p.name} failed: ${result.error}`);
+    }
     if (page && !page.ok) console.log(`[check] ${site.name} failed: ${page.error}`);
     for (const { endpoint, result } of endpointRuns) {
       if (!result.ok) console.log(`[check] ${site.name} / ${endpoint.name} failed: ${result.error}`);

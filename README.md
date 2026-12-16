@@ -3,7 +3,7 @@
 A small, self-hosted monitor for our own websites. It answers three questions:
 
 1. **Is the site up, and does it load its data?** An uptime checker requests each site every 15 seconds up to once a month, and can also check that the page contains a given text. With a **browser check**, the page is loaded in headless Chromium instead, so a page that answers 200 but fails to load its data is caught.
-   Each site can also have **API endpoints** (method, headers, body, JSON checks, response-time limit) checked on the same schedule.
+   Each site can also have **more pages** (such as `/blog` or `/pricing`), **collections** of pages read from a sitemap or feed (such as every blog post), and **API endpoints** (method, headers, body, JSON checks, response-time limit), all checked on the same schedule.
 2. **Is it slow for real visitors?** A snippet in the page reports load timings (Core Web Vitals) from visitors' browsers.
 3. **Is it throwing JavaScript errors?** The same snippet reports uncaught errors and unhandled promise rejections, grouped by cause.
 
@@ -128,9 +128,24 @@ Every page check also records **where the time went**: redirects, DNS lookup, co
 
 A check passes when the final response (after redirects) is a 2xx, or matches the expected status code you set, and contains the required text if you set one.
 
+## More pages
+
+Open a site, go to the **Pages and APIs** tab and use **More pages → Add a page**. Each page has a name, an address (a path on the site such as `/blog`, or a full address), and the same options as the site's own page: text it must contain, an expected status code, an element to wait for, a real-browser check and counting JavaScript errors as down. Pages run on the site's schedule and timeout, at most 3 at a time; a page with a browser check makes the site run at most once a minute. Each page goes down after `FAILURE_THRESHOLD` failures in a row, the site is down while any enabled page is down, and the **Response time** tab shows each page's average, slowest 1 in 20 and timing breakdown. A site can have up to 20 pages.
+
+## Collections
+
+A collection checks a group of pages that changes over time, such as blog posts, news articles or products, without listing them by hand. Use **Collections → Add a collection** on the **Pages and APIs** tab and give it:
+
+- a **sitemap or feed**: `sitemap.xml`, a sitemap index (up to 25 of its sitemaps are read), or an RSS or Atom feed; a path such as `/sitemap.xml` works too;
+- optionally, **only pages under** one or more paths, one per line, such as `/blog` and `/industry`. `/blog` means the pages under `/blog/`, not `/blog` itself (add that as a page if you want it checked);
+- optionally, text **every page must contain**, such as a phrase from the article template;
+- how often to **read the source** (default hourly, at most as often as the site is checked) and how many **other pages per run** to check (default 10).
+
+Each time the source is read, SiteWatch checks, in this order: pages that failed last time, the 3 newest pages (by the sitemap's `lastmod` or the feed's dates), pages that just appeared, and a batch of the pages checked longest ago, at most 50 per run, so every page gets its turn. Pages that are failing are also retried on every check of the site, so an alert doesn't wait for the next read. A collection is down when a page in it fails `FAILURE_THRESHOLD` checks in a row, when the source can't be read `FAILURE_THRESHOLD` times in a row, or when it lists no pages under the paths. The site is down while any enabled collection is, and the alert names the collection and an example page (`Articles: 1 of 34 pages failing, e.g. /blog/x: Unexpected HTTP status 404`). The card shows the failing pages and the newest pages with their last result. Pages in a collection get a plain HTTP check, not a browser check. A site can have up to 10 collections.
+
 ## API endpoints
 
-Open a site and use **API endpoints → Add an endpoint**. Each endpoint has:
+Open a site, go to the **Pages and APIs** tab and use **API endpoints → Add an endpoint**. Each endpoint has:
 
 - a method (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`) and address;
 - headers, one `Name: value` per line, for example `Authorization: Bearer …`. Saved values are never shown again: the form shows `••••••`, and leaving that in place keeps the stored value;
@@ -196,4 +211,4 @@ The database lives in the `sitewatch-db` volume, so redeploys keep it. The serve
 
 ## Ideas for later
 
-Email alerts, per-site webhooks, source-map support, TLS certificate expiry warnings, a public status page, multi-region checks, and soft-navigation tracking for single-page apps.
+Email alerts, per-site webhooks, browser checks for collection pages, source-map support, TLS certificate expiry warnings, a public status page, multi-region checks, and soft-navigation tracking for single-page apps.

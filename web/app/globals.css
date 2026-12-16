@@ -201,6 +201,8 @@ p {
 
 .stack {
   display: grid;
+  /* minmax(0, 1fr): a wide table scrolls inside its card instead of widening the page */
+  grid-template-columns: minmax(0, 1fr);
   gap: 1.25rem;
 }
 
@@ -1193,6 +1195,11 @@ a.row:hover {
   min-width: 2px;
   height: 100%;
   border-radius: 999px;
+}
+
+.phase-col {
+  width: 40%;
+  min-width: 12rem;
 }
 
 .phase-name {

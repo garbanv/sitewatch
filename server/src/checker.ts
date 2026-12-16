@@ -4,7 +4,7 @@ import { config } from './config.js';
 import { pool } from './db.js';
 import { runBrowserCheck } from './browser-check.js';
 import { TimedRequestError, timedGet } from './timed-request.js';
-import type { CheckResult, Endpoint, Site, SiteStatus } from './types.js';
+import type { CheckResult, Collection, Endpoint, Page, Site, SiteStatus } from './types.js';
 
 export type { CheckResult } from './types.js';
 
@@ -70,6 +70,18 @@ export interface EndpointRun {
   result: CheckResult;
 }
 
+export interface PageRun {
+  page: Pick<Page, 'id' | 'name'>;
+  result: CheckResult;
+}
+
+const TIMING_COLUMNS = 'redirect_ms, dns_ms, connect_ms, tls_ms, wait_ms, download_ms, render_ms';
+
+function timingValues(r: CheckResult): (number | null)[] {
+  const t = r.timings;
+  return [t?.redirect_ms ?? null, t?.dns_ms ?? null, t?.connect_ms ?? null, t?.tls_ms ?? null, t?.wait_ms ?? null, t?.download_ms ?? null, t?.render_ms ?? null];
+}
+
 /** One more result for a component: down after FAILURE_THRESHOLD failures in a row, up on a success. */
 function nextState(status: SiteStatus, failures: number, ok: boolean): { status: SiteStatus; failures: number } {
   if (ok) return { status: 'up', failures: 0 };
@@ -91,7 +103,12 @@ interface Component {
  * moves the site through its state machine. The site is down while the page or any endpoint is
  * down, with one incident and one alert per outage. Alerts are sent after the transaction commits.
  */
-export async function recordRun(siteId: string, page: CheckResult | null, endpointRuns: EndpointRun[]): Promise<void> {
+export async function recordRun(
+  siteId: string,
+  page: CheckResult | null,
+  endpointRuns: EndpointRun[],
+  pageRuns: PageRun[] = [],
+): Promise<void> {
   const client = await pool.connect();
   let alert: { title: string; details: string } | null = null;
   let notice: SiteStatusAlert | null = null;
@@ -111,26 +128,10 @@ export async function recordRun(siteId: string, page: CheckResult | null, endpoi
     // ---- the page itself
     let pageState = { status: site.check_page ? site.page_status : ('unknown' as SiteStatus), failures: site.consecutive_failures };
     if (page && site.check_page) {
-      const t = page.timings;
       await client.query(
-        `INSERT INTO checks (site_id, ok, status_code, response_ms, error, details,
-                             redirect_ms, dns_ms, connect_ms, tls_ms, wait_ms, download_ms, render_ms)
+        `INSERT INTO checks (site_id, ok, status_code, response_ms, error, details, ${TIMING_COLUMNS})
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
-        [
-          siteId,
-          page.ok,
-          page.statusCode,
-          page.responseMs,
-          page.error,
-          page.details ? JSON.stringify(page.details) : null,
-          t?.redirect_ms ?? null,
-          t?.dns_ms ?? null,
-          t?.connect_ms ?? null,
-          t?.tls_ms ?? null,
-          t?.wait_ms ?? null,
-          t?.download_ms ?? null,
-          t?.render_ms ?? null,
-        ],
+        [siteId, page.ok, page.statusCode, page.responseMs, page.error, page.details ? JSON.stringify(page.details) : null, ...timingValues(page)],
       );
       pageState = nextState(site.page_status, site.consecutive_failures, page.ok);
     }
@@ -153,6 +154,28 @@ export async function recordRun(siteId: string, page: CheckResult | null, endpoi
                 last_status_code = $4, last_response_ms = $5, last_error = $6
          WHERE id = $1`,
         [endpoint.id, next.status, next.failures, result.statusCode, result.responseMs, result.error],
+      );
+    }
+
+    // ---- extra pages
+    for (const { page: p, result } of pageRuns) {
+      const row = await client.query<Pick<Page, 'status' | 'consecutive_failures'>>(
+        'SELECT status, consecutive_failures FROM pages WHERE id = $1 AND site_id = $2 FOR UPDATE',
+        [p.id, siteId],
+      );
+      const current = row.rows[0];
+      if (!current) continue; // deleted while it was being checked
+      const next = nextState(current.status, current.consecutive_failures, result.ok);
+      await client.query(
+        `INSERT INTO page_checks (page_id, ok, status_code, response_ms, error, details, ${TIMING_COLUMNS})
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+        [p.id, result.ok, result.statusCode, result.responseMs, result.error, result.details ? JSON.stringify(result.details) : null, ...timingValues(result)],
+      );
+      await client.query(
+        `UPDATE pages SET status = $2, consecutive_failures = $3, last_checked_at = now(),
+                last_status_code = $4, last_response_ms = $5, last_error = $6
+         WHERE id = $1`,
+        [p.id, next.status, next.failures, result.statusCode, result.responseMs, result.error],
       );
     }
 
@@ -193,6 +216,40 @@ export async function recordRun(siteId: string, page: CheckResult | null, endpoi
               [e.id, e.consecutive_failures],
             )
           ).rows[0]?.t ?? null,
+      });
+    }
+
+    const extraPages = await client.query<Pick<Page, 'id' | 'name' | 'status' | 'consecutive_failures' | 'last_error'>>(
+      'SELECT id, name, status, consecutive_failures, last_error FROM pages WHERE site_id = $1 AND enabled ORDER BY created_at',
+      [siteId],
+    );
+    for (const p of extraPages.rows) {
+      components.push({
+        label: p.name,
+        status: p.status,
+        failures: p.consecutive_failures,
+        error: p.last_error,
+        since: async () =>
+          (
+            await client.query<{ t: Date | null }>(
+              `SELECT min(checked_at) AS t FROM (
+                 SELECT checked_at FROM page_checks WHERE page_id = $1 ORDER BY checked_at DESC LIMIT $2) recent`,
+              [p.id, p.consecutive_failures],
+            )
+          ).rows[0]?.t ?? null,
+      });
+    }
+    const collections = await client.query<Pick<Collection, 'name' | 'status' | 'consecutive_failures' | 'last_error' | 'failing_since'>>(
+      'SELECT name, status, consecutive_failures, last_error, failing_since FROM collections WHERE site_id = $1 AND enabled ORDER BY created_at',
+      [siteId],
+    );
+    for (const c of collections.rows) {
+      components.push({
+        label: c.name,
+        status: c.status,
+        failures: c.consecutive_failures,
+        error: c.last_error,
+        since: async () => c.failing_since,
       });
     }
 

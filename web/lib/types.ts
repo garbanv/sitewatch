@@ -217,3 +217,81 @@ export interface NotificationChannelInput {
   webhook_url?: string;
   enabled?: boolean;
 }
+
+/** An extra address of a site, checked like the site's own page. */
+export interface Page extends PhaseTimings {
+  id: string;
+  name: string;
+  url: string;
+  expected_status: number | null;
+  keyword: string | null;
+  browser_check: boolean;
+  wait_for_selector: string | null;
+  fail_on_page_errors: boolean;
+  enabled: boolean;
+  status: SiteStatus;
+  last_checked_at: string | null;
+  last_status_code: number | null;
+  last_response_ms: number | null;
+  last_error: string | null;
+  checks: number;
+  uptime_pct: number | null;
+  avg_ms: number | null;
+  p95_ms: number | null;
+}
+
+export interface PageInput {
+  name: string;
+  url: string;
+  expected_status: number | null;
+  keyword: string | null;
+  browser_check: boolean;
+  wait_for_selector: string | null;
+  fail_on_page_errors: boolean;
+  enabled: boolean;
+}
+
+/** Pages listed in a sitemap or feed (blog posts, articles…), filtered by path. */
+export interface Collection {
+  id: string;
+  name: string;
+  source_url: string;
+  path_prefixes: string[];
+  keyword: string | null;
+  check_interval_seconds: number;
+  batch_size: number;
+  enabled: boolean;
+  status: SiteStatus;
+  last_checked_at: string | null;
+  last_error: string | null;
+  item_count: number;
+  checked_count: number;
+  failing_count: number;
+  failing: {
+    url: string;
+    status_code: number | null;
+    error: string | null;
+    consecutive_failures: number;
+    failing_since: string | null;
+    last_checked_at: string | null;
+  }[];
+  newest: {
+    url: string;
+    published_at: string | null;
+    ok: boolean | null;
+    status_code: number | null;
+    response_ms: number | null;
+    error: string | null;
+    last_checked_at: string | null;
+  }[];
+}
+
+export interface CollectionInput {
+  name: string;
+  source_url: string;
+  path_prefixes: string[];
+  keyword: string | null;
+  check_interval_seconds: number;
+  batch_size: number;
+  enabled: boolean;
+}

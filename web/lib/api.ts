@@ -1,7 +1,11 @@
 import type {
   ChecksResponse,
+  Collection,
+  CollectionInput,
   Endpoint,
   EndpointInput,
+  Page,
+  PageInput,
   ErrorsResponse,
   Incident,
   NotificationChannel,
@@ -68,6 +72,19 @@ export const api = {
     request<Endpoint>(`/api/sites/${siteId}/endpoints/${endpointId}`, { method: 'PATCH', body: JSON.stringify(input) }),
   deleteEndpoint: (siteId: string, endpointId: string) =>
     request<void>(`/api/sites/${siteId}/endpoints/${endpointId}`, { method: 'DELETE' }),
+  pages: (id: string, range: RangeKey) => request<{ range: RangeKey; pages: Page[] }>(`/api/sites/${id}/pages?range=${range}`),
+  createPage: (siteId: string, input: PageInput) =>
+    request<Page>(`/api/sites/${siteId}/pages`, { method: 'POST', body: JSON.stringify(input) }),
+  updatePage: (siteId: string, pageId: string, input: PageInput) =>
+    request<Page>(`/api/sites/${siteId}/pages/${pageId}`, { method: 'PATCH', body: JSON.stringify(input) }),
+  deletePage: (siteId: string, pageId: string) => request<void>(`/api/sites/${siteId}/pages/${pageId}`, { method: 'DELETE' }),
+  collections: (id: string) => request<{ collections: Collection[] }>(`/api/sites/${id}/collections`),
+  createCollection: (siteId: string, input: CollectionInput) =>
+    request<Collection>(`/api/sites/${siteId}/collections`, { method: 'POST', body: JSON.stringify(input) }),
+  updateCollection: (siteId: string, collectionId: string, input: CollectionInput) =>
+    request<Collection>(`/api/sites/${siteId}/collections/${collectionId}`, { method: 'PATCH', body: JSON.stringify(input) }),
+  deleteCollection: (siteId: string, collectionId: string) =>
+    request<void>(`/api/sites/${siteId}/collections/${collectionId}`, { method: 'DELETE' }),
   notifications: () => request<NotificationChannel[]>('/api/notifications'),
   createNotification: (input: NotificationChannelInput) =>
     request<NotificationChannel>('/api/notifications', { method: 'POST', body: JSON.stringify(input) }),
