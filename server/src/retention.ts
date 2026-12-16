@@ -4,6 +4,7 @@ import { pool } from './db.js';
 const TARGETS = [
   ['checks', 'checked_at'],
   ['endpoint_checks', 'checked_at'],
+  ['page_checks', 'checked_at'],
   ['rum_events', 'received_at'],
   ['error_events', 'received_at'],
 ] as const;

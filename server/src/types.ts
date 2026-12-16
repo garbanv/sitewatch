@@ -92,3 +92,59 @@ export interface Endpoint {
   last_error: string | null;
   created_at: Date;
 }
+
+/** An extra address of a site, checked the same way as the site's own page. */
+export interface Page {
+  id: string;
+  site_id: string;
+  name: string;
+  url: string;
+  expected_status: number | null;
+  keyword: string | null;
+  browser_check: boolean;
+  wait_for_selector: string | null;
+  fail_on_page_errors: boolean;
+  enabled: boolean;
+  status: SiteStatus;
+  consecutive_failures: number;
+  last_checked_at: Date | null;
+  last_status_code: number | null;
+  last_response_ms: number | null;
+  last_error: string | null;
+  created_at: Date;
+}
+
+/** Pages listed in a sitemap or feed (blog posts, articles…), filtered by path. */
+export interface Collection {
+  id: string;
+  site_id: string;
+  name: string;
+  source_url: string;
+  path_prefixes: string[];
+  keyword: string | null;
+  check_interval_seconds: number;
+  batch_size: number;
+  enabled: boolean;
+  status: SiteStatus;
+  consecutive_failures: number;
+  failing_since: Date | null;
+  last_checked_at: Date | null;
+  last_error: string | null;
+  item_count: number;
+  created_at: Date;
+}
+
+export interface CollectionItem {
+  collection_id: string;
+  url: string;
+  published_at: Date | null;
+  position: number;
+  first_seen_at: Date;
+  last_checked_at: Date | null;
+  ok: boolean | null;
+  status_code: number | null;
+  response_ms: number | null;
+  error: string | null;
+  consecutive_failures: number;
+  failing_since: Date | null;
+}

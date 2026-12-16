@@ -8,7 +8,7 @@ import { auth } from '@/lib/auth';
 import { readInterval } from '@/lib/interval';
 import { isRole } from '@/lib/roles';
 import { needsSetup, requireAdmin, requireEditor } from '@/lib/session';
-import { HTTP_METHODS, type EndpointInput, type HttpMethod, type SiteInput } from '@/lib/types';
+import { HTTP_METHODS, type CollectionInput, type EndpointInput, type HttpMethod, type PageInput, type SiteInput } from '@/lib/types';
 
 function messageFor(err: unknown): string {
   if (err instanceof ApiError) return err.message;
@@ -134,26 +134,26 @@ function endpointInput(formData: FormData, back: (error: string) => string): End
 
 export async function createEndpoint(siteId: string, formData: FormData): Promise<void> {
   await requireEditor();
-  const back = (e: string) => `/sites/${siteId}?error=${encodeURIComponent(e)}#endpoints`;
+  const back = (e: string) => `/sites/${siteId}?tab=checks&error=${encodeURIComponent(e)}#endpoints`;
   const input = endpointInput(formData, back); // may redirect back with a message, so outside the try
   try {
     await api.createEndpoint(siteId, input);
   } catch (err) {
     redirect(back(messageFor(err)));
   }
-  redirect(`/sites/${siteId}?endpoint=added#endpoints`);
+  redirect(`/sites/${siteId}?tab=checks&endpoint=added#endpoints`);
 }
 
 export async function updateEndpoint(siteId: string, endpointId: string, formData: FormData): Promise<void> {
   await requireEditor();
-  const back = (e: string) => `/sites/${siteId}?error=${encodeURIComponent(e)}#endpoints`;
+  const back = (e: string) => `/sites/${siteId}?tab=checks&error=${encodeURIComponent(e)}#endpoints`;
   const input = endpointInput(formData, back); // may redirect back with a message, so outside the try
   try {
     await api.updateEndpoint(siteId, endpointId, input);
   } catch (err) {
     redirect(back(messageFor(err)));
   }
-  redirect(`/sites/${siteId}?endpoint=saved#endpoints`);
+  redirect(`/sites/${siteId}?tab=checks&endpoint=saved#endpoints`);
 }
 
 export async function deleteEndpoint(siteId: string, endpointId: string): Promise<void> {
@@ -161,9 +161,94 @@ export async function deleteEndpoint(siteId: string, endpointId: string): Promis
   try {
     await api.deleteEndpoint(siteId, endpointId);
   } catch (err) {
-    redirect(`/sites/${siteId}?error=${encodeURIComponent(messageFor(err))}#endpoints`);
+    redirect(`/sites/${siteId}?tab=checks&error=${encodeURIComponent(messageFor(err))}#endpoints`);
   }
-  redirect(`/sites/${siteId}?endpoint=deleted#endpoints`);
+  redirect(`/sites/${siteId}?tab=checks&endpoint=deleted#endpoints`);
+}
+
+// ---- extra pages and collections (admins and devs) ------------------------------------------------
+
+type Done = 'page-added' | 'page-saved' | 'page-deleted' | 'collection-added' | 'collection-saved' | 'collection-deleted';
+
+/** Runs the API call, then goes back to the site page at the card's anchor with a notice or the error. */
+async function saveContent(siteId: string, anchor: string, done: Done, call: () => Promise<unknown>): Promise<void> {
+  try {
+    await call();
+  } catch (err) {
+    redirect(`/sites/${siteId}?tab=checks&error=${encodeURIComponent(messageFor(err))}#${anchor}`);
+  }
+  redirect(`/sites/${siteId}?tab=checks&done=${done}#${anchor}`);
+}
+
+function optional(formData: FormData, name: string): string | null {
+  return text(formData, name) || null;
+}
+
+function pageInput(formData: FormData): PageInput {
+  const expectedStatus = text(formData, 'expected_status');
+  return {
+    name: text(formData, 'name'),
+    url: text(formData, 'url'),
+    expected_status: expectedStatus === '' ? null : Number(expectedStatus),
+    keyword: optional(formData, 'keyword'),
+    browser_check: formData.get('browser_check') === 'on',
+    wait_for_selector: optional(formData, 'wait_for_selector'),
+    fail_on_page_errors: formData.get('fail_on_page_errors') === 'on',
+    enabled: formData.get('enabled') === 'on',
+  };
+}
+
+export async function createPage(siteId: string, formData: FormData): Promise<void> {
+  await requireEditor();
+  await saveContent(siteId, 'pages', 'page-added', () => api.createPage(siteId, pageInput(formData)));
+}
+
+export async function updatePage(siteId: string, pageId: string, formData: FormData): Promise<void> {
+  await requireEditor();
+  await saveContent(siteId, 'pages', 'page-saved', () => api.updatePage(siteId, pageId, pageInput(formData)));
+}
+
+export async function deletePage(siteId: string, pageId: string): Promise<void> {
+  await requireEditor();
+  await saveContent(siteId, 'pages', 'page-deleted', () => api.deletePage(siteId, pageId));
+}
+
+function collectionInput(formData: FormData, back: (error: string) => string): CollectionInput {
+  const interval = readInterval(text(formData, 'check_interval') || 'hourly');
+  if ('error' in interval) redirect(back(interval.error));
+  if (interval.seconds < 60) redirect(back('Collections can be checked at most once a minute.'));
+  const batch = Number(text(formData, 'batch_size') || 10);
+  return {
+    name: text(formData, 'name'),
+    source_url: text(formData, 'source_url'),
+    path_prefixes: String(formData.get('path_prefixes') ?? '')
+      .split(/[\r\n,]+/)
+      .map((p) => p.trim())
+      .filter(Boolean),
+    keyword: optional(formData, 'keyword'),
+    check_interval_seconds: interval.seconds,
+    batch_size: batch,
+    enabled: formData.get('enabled') === 'on',
+  };
+}
+
+export async function createCollection(siteId: string, formData: FormData): Promise<void> {
+  await requireEditor();
+  const back = (e: string) => `/sites/${siteId}?tab=checks&error=${encodeURIComponent(e)}#collections`;
+  const input = collectionInput(formData, back); // may redirect back with a message, so outside the try
+  await saveContent(siteId, 'collections', 'collection-added', () => api.createCollection(siteId, input));
+}
+
+export async function updateCollection(siteId: string, collectionId: string, formData: FormData): Promise<void> {
+  await requireEditor();
+  const back = (e: string) => `/sites/${siteId}?tab=checks&error=${encodeURIComponent(e)}#collections`;
+  const input = collectionInput(formData, back);
+  await saveContent(siteId, 'collections', 'collection-saved', () => api.updateCollection(siteId, collectionId, input));
+}
+
+export async function deleteCollection(siteId: string, collectionId: string): Promise<void> {
+  await requireEditor();
+  await saveContent(siteId, 'collections', 'collection-deleted', () => api.deleteCollection(siteId, collectionId));
 }
 
 // ---- signing in --------------------------------------------------------------------------------

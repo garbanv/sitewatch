@@ -73,15 +73,17 @@ export function TimingBreakdown({ average, latest, period }: Props) {
   );
 }
 
-function PhaseBar({ label, total, timings }: { label: string; total: number; timings: PhaseTimings }) {
+export function PhaseBar({ label, total, timings, compact = false }: { label: string; total: number; timings: PhaseTimings; compact?: boolean }) {
   const parts = PHASES.map((p) => ({ ...p, v: timings[p.key] ?? 0 })).filter((p) => p.v > 0);
   const description = `${label}: ${fmtMs(total)} in all. ${parts.map((p) => `${p.label} ${fmtMs(p.v)}`).join(', ')}.`;
   return (
     <div className="phase-bar-row">
+      {!compact && (
       <div className="phase-bar-head">
         <span>{label}</span>
         <span className="phase-total">{fmtMs(total)}</span>
       </div>
+      )}
       <div className="phase-bar" role="img" aria-label={description}>
         {parts.map((p) => (
           <span
