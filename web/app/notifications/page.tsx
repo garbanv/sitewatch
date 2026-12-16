@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { BellRing } from 'lucide-react';
 import { Notice } from '@/components/Notice';
+import { channelSitesLabel, SiteChoice } from '@/components/SiteChoice';
 import { api } from '@/lib/api';
 import { timeAgo } from '@/lib/format';
 import { requireAdmin } from '@/lib/session';
@@ -10,6 +11,7 @@ import {
   deleteNotification,
   setNotificationEnabled,
   testNotification,
+  updateNotificationSites,
   updateNotificationWebhook,
 } from '../actions';
 
@@ -44,7 +46,7 @@ export default async function NotificationsPage({
 }) {
   await requireAdmin();
   const { error, saved } = await searchParams;
-  const channels = await api.notifications();
+  const [channels, sites] = await Promise.all([api.notifications(), api.listSites()]);
 
   return (
     <main className="stack">
@@ -52,7 +54,9 @@ export default async function NotificationsPage({
         <div>
           <h1>Notifications</h1>
           <p className="sub">
-            Get a Discord message when a site goes down, naming the site and what failed, and another when it is back up.
+            Get a Discord message when a site goes down, naming the site and each page, API or collection that failed,
+            another if more of it fails during the outage, and one when it is back up. Each channel can cover all sites or
+            only the ones you choose.
           </p>
         </div>
       </div>
@@ -83,6 +87,7 @@ export default async function NotificationsPage({
               <thead>
                 <tr>
                   <th scope="col">Name</th>
+                  <th scope="col">Sites</th>
                   <th scope="col">Status</th>
                   <th scope="col">
                     <span className="sr-only">Actions</span>
@@ -111,6 +116,23 @@ export default async function NotificationsPage({
                           />
                           <button type="submit" className="btn btn-secondary btn-sm">
                             Save
+                          </button>
+                        </form>
+                      </details>
+                    </td>
+                    <td>
+                      {channelSitesLabel(channel, sites)}
+                      <details className="channel-replace">
+                        <summary>Choose sites</summary>
+                        <form action={updateNotificationSites.bind(null, channel.id)}>
+                          <SiteChoice
+                            idPrefix={`cs-${channel.id}`}
+                            sites={sites}
+                            allSites={channel.all_sites}
+                            chosen={channel.site_ids}
+                          />
+                          <button type="submit" className="btn btn-secondary btn-sm">
+                            Save sites
                           </button>
                         </form>
                       </details>
@@ -172,6 +194,9 @@ export default async function NotificationsPage({
                 placeholder="https://discord.com/api/webhooks/…"
               />
               <span className="hint">Kept secret: it is never shown in full again.</span>
+            </div>
+            <div className="field field-wide">
+              <SiteChoice idPrefix="n-site" sites={sites} />
             </div>
           </div>
           <div className="card-foot">

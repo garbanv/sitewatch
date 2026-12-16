@@ -350,12 +350,18 @@ export async function deleteUser(userId: string): Promise<void> {
 const notificationsPage = (key: 'error' | 'saved', message: string) =>
   `/notifications?${key}=${encodeURIComponent(message)}`;
 
+/** Reads the "Which sites" choice: all sites, or the ticked ones. */
+function siteChoice(formData: FormData): { all_sites: boolean; site_ids?: string[] } {
+  if (text(formData, 'sites') !== 'chosen') return { all_sites: true };
+  return { all_sites: false, site_ids: formData.getAll('site_id').filter((v): v is string => typeof v === 'string') };
+}
+
 export async function createNotification(formData: FormData): Promise<void> {
   await requireAdmin();
   const name = text(formData, 'name');
   let id: string;
   try {
-    ({ id } = await api.createNotification({ name, webhook_url: text(formData, 'webhook_url') }));
+    ({ id } = await api.createNotification({ name, webhook_url: text(formData, 'webhook_url'), ...siteChoice(formData) }));
   } catch (err) {
     redirect(notificationsPage('error', messageFor(err)));
   }
@@ -397,6 +403,23 @@ export async function updateNotificationWebhook(id: string, formData: FormData):
     redirect(notificationsPage('error', messageFor(err)));
   }
   redirect(notificationsPage('saved', 'Webhook updated. A test message was sent to Discord.'));
+}
+
+export async function updateNotificationSites(id: string, formData: FormData): Promise<void> {
+  await requireAdmin();
+  const choice = siteChoice(formData);
+  try {
+    await api.updateNotification(id, choice);
+  } catch (err) {
+    redirect(notificationsPage('error', messageFor(err)));
+  }
+  const count = choice.site_ids?.length ?? 0;
+  redirect(
+    notificationsPage(
+      'saved',
+      choice.all_sites ? 'This channel now gets alerts for all sites.' : `This channel now gets alerts for ${count} ${count === 1 ? 'site' : 'sites'}.`,
+    ),
+  );
 }
 
 export async function deleteNotification(id: string): Promise<void> {

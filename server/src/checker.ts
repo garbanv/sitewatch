@@ -1,9 +1,10 @@
 import { sendAlert } from './alerts.js';
-import { notifySiteStatus, type SiteStatusAlert } from './notifications.js';
+import { notifySiteStatus, partLine, type FailingPart, type SiteStatusAlert } from './notifications.js';
 import { config } from './config.js';
 import { pool } from './db.js';
 import { runBrowserCheck } from './browser-check.js';
 import { TimedRequestError, timedGet } from './timed-request.js';
+import { shortUrl } from './util.js';
 import type { CheckResult, Collection, Endpoint, Page, Site, SiteStatus } from './types.js';
 
 export type { CheckResult } from './types.js';
@@ -90,7 +91,11 @@ function nextState(status: SiteStatus, failures: number, ok: boolean): { status:
 }
 
 interface Component {
+  /** Stable across runs, e.g. "api:<id>"; stored on the incident once alerted */
+  key: string;
+  kind: FailingPart['kind'];
   label: string;
+  address: string;
   status: SiteStatus;
   failures: number;
   error: string | null;
@@ -184,7 +189,10 @@ export async function recordRun(
     if (site.check_page) {
       const failures = pageState.failures;
       components.push({
-        label: 'Page',
+        key: 'page:site',
+        kind: 'Page',
+        label: 'Main page',
+        address: shortUrl(site.url),
         status: pageState.status,
         failures,
         error: page?.error ?? null,
@@ -198,13 +206,16 @@ export async function recordRun(
           ).rows[0]?.t ?? null,
       });
     }
-    const endpoints = await client.query<Pick<Endpoint, 'id' | 'name' | 'status' | 'consecutive_failures' | 'last_error'>>(
-      'SELECT id, name, status, consecutive_failures, last_error FROM endpoints WHERE site_id = $1 AND enabled ORDER BY created_at',
+    const endpoints = await client.query<Pick<Endpoint, 'id' | 'name' | 'method' | 'url' | 'status' | 'consecutive_failures' | 'last_error'>>(
+      'SELECT id, name, method, url, status, consecutive_failures, last_error FROM endpoints WHERE site_id = $1 AND enabled ORDER BY created_at',
       [siteId],
     );
     for (const e of endpoints.rows) {
       components.push({
+        key: `api:${e.id}`,
+        kind: 'API',
         label: e.name,
+        address: `${e.method} ${shortUrl(e.url)}`,
         status: e.status,
         failures: e.consecutive_failures,
         error: e.last_error,
@@ -219,13 +230,16 @@ export async function recordRun(
       });
     }
 
-    const extraPages = await client.query<Pick<Page, 'id' | 'name' | 'status' | 'consecutive_failures' | 'last_error'>>(
-      'SELECT id, name, status, consecutive_failures, last_error FROM pages WHERE site_id = $1 AND enabled ORDER BY created_at',
+    const extraPages = await client.query<Pick<Page, 'id' | 'name' | 'url' | 'status' | 'consecutive_failures' | 'last_error'>>(
+      'SELECT id, name, url, status, consecutive_failures, last_error FROM pages WHERE site_id = $1 AND enabled ORDER BY created_at',
       [siteId],
     );
     for (const p of extraPages.rows) {
       components.push({
+        key: `page:${p.id}`,
+        kind: 'Page',
         label: p.name,
+        address: shortUrl(p.url),
         status: p.status,
         failures: p.consecutive_failures,
         error: p.last_error,
@@ -239,13 +253,18 @@ export async function recordRun(
           ).rows[0]?.t ?? null,
       });
     }
-    const collections = await client.query<Pick<Collection, 'name' | 'status' | 'consecutive_failures' | 'last_error' | 'failing_since'>>(
-      'SELECT name, status, consecutive_failures, last_error, failing_since FROM collections WHERE site_id = $1 AND enabled ORDER BY created_at',
+    const collections = await client.query<
+      Pick<Collection, 'id' | 'name' | 'source_url' | 'path_prefixes' | 'status' | 'consecutive_failures' | 'last_error' | 'failing_since'>
+    >(
+      'SELECT id, name, source_url, path_prefixes, status, consecutive_failures, last_error, failing_since FROM collections WHERE site_id = $1 AND enabled ORDER BY created_at',
       [siteId],
     );
     for (const c of collections.rows) {
       components.push({
+        key: `collection:${c.id}`,
+        kind: 'Collection',
         label: c.name,
+        address: c.path_prefixes.length > 0 ? `${c.path_prefixes.join(', ')} from ${shortUrl(c.source_url)}` : shortUrl(c.source_url),
         status: c.status,
         failures: c.consecutive_failures,
         error: c.last_error,
@@ -255,19 +274,48 @@ export async function recordRun(
 
     const down = components.filter((c) => c.status === 'down');
     const status: SiteStatus = down.length > 0 ? 'down' : components.some((c) => c.status === 'up') ? 'up' : 'unknown';
-    const reasons = down.map((c) => `${c.label}: ${c.error ?? 'check failed'}`);
+    const partOf = (c: Component): FailingPart => ({ kind: c.kind, name: c.label, address: c.address, error: c.error ?? 'check failed' });
+    const parts = down.map(partOf);
+    const reasons = parts.map(partLine);
 
     if (status === 'down' && site.status !== 'down') {
       // The incident starts at the first of the consecutive failing checks of whatever went down
       const starts = (await Promise.all(down.map((c) => c.since()))).filter((t): t is Date => t !== null);
       const startedAt = starts.length > 0 ? new Date(Math.min(...starts.map((t) => t.getTime()))) : new Date();
       await client.query(
-        `INSERT INTO incidents (site_id, started_at, reason) VALUES ($1, $2, $3)
+        `INSERT INTO incidents (site_id, started_at, reason, alerted_parts) VALUES ($1, $2, $3, $4)
          ON CONFLICT (site_id) WHERE resolved_at IS NULL DO NOTHING`,
-        [siteId, startedAt, reasons.join('; ').slice(0, 1000)],
+        [siteId, startedAt, reasons.join('; ').slice(0, 1000), down.map((c) => c.key)],
       );
       alert = { title: `🔴 ${site.name} is down`, details: [site.url, ...reasons].join('\n') };
-      notice = { type: 'down', site: { id: siteId, name: site.name, url: site.url }, reasons, startedAt };
+      notice = { type: 'down', site: { id: siteId, name: site.name, url: site.url }, parts, startedAt };
+    } else if (status === 'down' && site.status === 'down') {
+      // Still down: tell people about parts that started failing after the first alert
+      const open = await client.query<{ id: number; started_at: Date; alerted_parts: string[] }>(
+        'SELECT id, started_at, alerted_parts FROM incidents WHERE site_id = $1 AND resolved_at IS NULL FOR UPDATE',
+        [siteId],
+      );
+      const incident = open.rows[0];
+      const fresh = incident ? down.filter((c) => !incident.alerted_parts.includes(c.key)) : [];
+      if (incident && incident.alerted_parts.length === 0) {
+        // An outage from before parts were tracked: record what is failing without a message
+        await client.query('UPDATE incidents SET alerted_parts = $2 WHERE id = $1', [incident.id, down.map((c) => c.key)]);
+      } else if (incident && fresh.length > 0) {
+        await client.query(
+          `UPDATE incidents SET alerted_parts = alerted_parts || $2::text[], reason = left(concat_ws('; ', reason, $3::text), 1000)
+           WHERE id = $1`,
+          [incident.id, fresh.map((c) => c.key), fresh.map((c) => partLine(partOf(c))).join('; ')],
+        );
+        const freshParts = fresh.map(partOf);
+        alert = { title: `🟠 ${site.name}: more parts failing`, details: [site.url, ...freshParts.map(partLine)].join('\n') };
+        notice = {
+          type: 'more',
+          site: { id: siteId, name: site.name, url: site.url },
+          parts: freshParts,
+          stillFailing: down.length,
+          startedAt: incident.started_at,
+        };
+      }
     } else if (status !== 'down' && site.status === 'down') {
       const resolved = await client.query<{ started_at: Date }>(
         'UPDATE incidents SET resolved_at = now() WHERE site_id = $1 AND resolved_at IS NULL RETURNING started_at',

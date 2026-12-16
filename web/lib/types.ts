@@ -206,6 +206,9 @@ export interface NotificationChannel {
   /** Masked webhook address, e.g. "discord.com/api/webhooks/123/••••Ab3x" */
   webhook_hint: string;
   events: string[];
+  /** false: only the sites in site_ids */
+  all_sites: boolean;
+  site_ids: string[];
   enabled: boolean;
   last_sent_at: string | null;
   last_error: string | null;
@@ -216,6 +219,8 @@ export interface NotificationChannelInput {
   name?: string;
   webhook_url?: string;
   enabled?: boolean;
+  all_sites?: boolean;
+  site_ids?: string[];
 }
 
 /** An extra address of a site, checked like the site's own page. */

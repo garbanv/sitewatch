@@ -1,7 +1,7 @@
 import express, { type Request, Router } from 'express';
 import { requireAdmin } from '../auth.js';
 import { config } from '../config.js';
-import { query, queryOne } from '../db.js';
+import { pool, query, queryOne } from '../db.js';
 import { parseAssertions } from '../assertions.js';
 import { isDiscordWebhook, maskWebhook, sendTest, type NotificationChannel } from '../notifications.js';
 import type { Endpoint, HttpMethod, Site } from '../types.js';
@@ -633,8 +633,18 @@ adminRouter.delete('/sites/:id/endpoints/:endpointId', async (req, res) => {
 
 const MAX_CHANNELS = 20;
 
+type ChannelRow = NotificationChannel & { site_ids: string[] };
+
+/** Channels with the ids of the sites each covers when it does not cover all of them. */
+const CHANNELS_SQL = `
+  SELECT c.*, COALESCE(array_agg(s.site_id) FILTER (WHERE s.site_id IS NOT NULL), '{}') AS site_ids
+  FROM notification_channels c
+  LEFT JOIN notification_channel_sites s ON s.channel_id = c.id`;
+
+const loadChannel = (id: string) => queryOne<ChannelRow>(`${CHANNELS_SQL} WHERE c.id = $1 GROUP BY c.id`, [id]);
+
 /** What the dashboard sees: the webhook address only in masked form. */
-function publicChannel(channel: NotificationChannel) {
+function publicChannel(channel: ChannelRow) {
   const { webhook_url, ...rest } = channel;
   return { ...rest, webhook_hint: maskWebhook(webhook_url) };
 }
@@ -643,9 +653,15 @@ interface ChannelInput {
   name: string;
   webhook_url: string;
   enabled: boolean;
+  all_sites: boolean;
 }
 
-function parseChannelInput(body: unknown, requireAll: boolean): { value: Partial<ChannelInput> } | { error: string } {
+const CHOOSE_A_SITE = 'Choose at least one site, or send this channel alerts for all sites.';
+
+function parseChannelInput(
+  body: unknown,
+  requireAll: boolean,
+): { value: Partial<ChannelInput>; siteIds?: string[] } | { error: string } {
   if (typeof body !== 'object' || body === null) return { error: 'body must be a JSON object' };
   const b = body as Record<string, unknown>;
   const out: Partial<ChannelInput> = {};
@@ -667,11 +683,88 @@ function parseChannelInput(body: unknown, requireAll: boolean): { value: Partial
     if (typeof b.enabled !== 'boolean') return { error: 'enabled must be true or false' };
     out.enabled = b.enabled;
   }
-  return { value: out };
+  if (b.all_sites !== undefined) {
+    if (typeof b.all_sites !== 'boolean') return { error: 'all_sites must be true or false' };
+    out.all_sites = b.all_sites;
+  }
+  let siteIds: string[] | undefined;
+  if (b.site_ids !== undefined) {
+    if (!Array.isArray(b.site_ids) || !b.site_ids.every((id) => typeof id === 'string' && UUID.test(id))) {
+      return { error: 'site_ids must be a list of site ids' };
+    }
+    siteIds = [...new Set(b.site_ids as string[])];
+  }
+  if (out.all_sites === false && (siteIds === undefined ? requireAll : siteIds.length === 0)) {
+    return { error: CHOOSE_A_SITE };
+  }
+  return { value: out, siteIds };
+}
+
+/** Saves a channel's columns and, when given, the sites it covers, in one transaction. */
+async function saveChannel(
+  id: string | null,
+  value: Partial<ChannelInput>,
+  siteIds: string[] | undefined,
+): Promise<{ id: string } | { error: string; status: number }> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    let channelId = id;
+    if (channelId === null) {
+      const inserted = await client.query<{ id: string }>(
+        `INSERT INTO notification_channels (name, webhook_url, enabled, all_sites)
+         VALUES ($1, $2, COALESCE($3, true), COALESCE($4, true)) RETURNING id`,
+        [value.name, value.webhook_url, value.enabled ?? null, value.all_sites ?? null],
+      );
+      channelId = inserted.rows[0].id;
+    } else {
+      // Column names come from parseChannelInput's fixed set of keys, never from the request itself
+      const columns = Object.keys(value) as (keyof ChannelInput)[];
+      const assignments = columns.map((c, i) => `${c} = $${i + 2}`);
+      // A new webhook address starts with a clean delivery record
+      if (columns.includes('webhook_url')) assignments.push('last_sent_at = NULL', 'last_error = NULL');
+      const updated = await client.query<{ all_sites: boolean }>(
+        `UPDATE notification_channels SET ${assignments.length > 0 ? assignments.join(', ') : 'id = id'}
+         WHERE id = $1 RETURNING all_sites`,
+        [channelId, ...columns.map((c) => value[c])],
+      );
+      if (updated.rowCount === 0) {
+        await client.query('ROLLBACK');
+        return { error: 'not found', status: 404 };
+      }
+      // Switching to chosen sites needs the sites, sent now or saved before
+      if (!updated.rows[0].all_sites && siteIds === undefined) {
+        const kept = await client.query('SELECT 1 FROM notification_channel_sites WHERE channel_id = $1 LIMIT 1', [channelId]);
+        if (kept.rowCount === 0) {
+          await client.query('ROLLBACK');
+          return { error: CHOOSE_A_SITE, status: 400 };
+        }
+      }
+    }
+    if (siteIds !== undefined) {
+      await client.query('DELETE FROM notification_channel_sites WHERE channel_id = $1', [channelId]);
+      const added = await client.query(
+        `INSERT INTO notification_channel_sites (channel_id, site_id)
+         SELECT $1, id FROM sites WHERE id = ANY($2::uuid[])`,
+        [channelId, siteIds],
+      );
+      if (added.rowCount !== siteIds.length) {
+        await client.query('ROLLBACK');
+        return { error: 'One of the chosen sites no longer exists. Reload the page and try again.', status: 400 };
+      }
+    }
+    await client.query('COMMIT');
+    return { id: channelId };
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
+  }
 }
 
 adminRouter.get('/notifications', async (_req, res) => {
-  const rows = await query<NotificationChannel>('SELECT * FROM notification_channels ORDER BY created_at');
+  const rows = await query<ChannelRow>(`${CHANNELS_SQL} GROUP BY c.id ORDER BY c.created_at`);
   res.json(rows.map(publicChannel));
 });
 
@@ -686,12 +779,12 @@ adminRouter.post('/notifications', async (req, res) => {
     res.status(400).json({ error: parsed.error });
     return;
   }
-  const v = parsed.value;
-  const channel = await queryOne<NotificationChannel>(
-    'INSERT INTO notification_channels (name, webhook_url, enabled) VALUES ($1, $2, COALESCE($3, true)) RETURNING *',
-    [v.name, v.webhook_url, v.enabled ?? null],
-  );
-  res.status(201).json(publicChannel(channel as NotificationChannel));
+  const saved = await saveChannel(null, parsed.value, parsed.siteIds);
+  if ('error' in saved) {
+    res.status(saved.status).json({ error: saved.error });
+    return;
+  }
+  res.status(201).json(publicChannel((await loadChannel(saved.id)) as ChannelRow));
 });
 
 adminRouter.patch('/notifications/:id', async (req, res) => {
@@ -700,24 +793,16 @@ adminRouter.patch('/notifications/:id', async (req, res) => {
     res.status(400).json({ error: parsed.error });
     return;
   }
-  // Column names come from parseChannelInput's fixed set of keys, never from the request itself
-  const columns = Object.keys(parsed.value) as (keyof ChannelInput)[];
-  if (columns.length === 0) {
+  if (Object.keys(parsed.value).length === 0 && parsed.siteIds === undefined) {
     res.status(400).json({ error: 'nothing to update' });
     return;
   }
-  const assignments = columns.map((c, i) => `${c} = $${i + 2}`);
-  // A new webhook address starts with a clean delivery record
-  const reset = columns.includes('webhook_url') ? ', last_sent_at = NULL, last_error = NULL' : '';
-  const channel = await queryOne<NotificationChannel>(
-    `UPDATE notification_channels SET ${assignments.join(', ')}${reset} WHERE id = $1 RETURNING *`,
-    [req.params.id, ...columns.map((c) => parsed.value[c])],
-  );
-  if (!channel) {
-    res.status(404).json({ error: 'not found' });
+  const saved = await saveChannel(req.params.id, parsed.value, parsed.siteIds);
+  if ('error' in saved) {
+    res.status(saved.status).json({ error: saved.error });
     return;
   }
-  res.json(publicChannel(channel));
+  res.json(publicChannel((await loadChannel(saved.id)) as ChannelRow));
 });
 
 adminRouter.delete('/notifications/:id', async (req, res) => {
@@ -730,12 +815,15 @@ adminRouter.delete('/notifications/:id', async (req, res) => {
 });
 
 adminRouter.post('/notifications/:id/test', async (req, res) => {
-  const channel = await queryOne<NotificationChannel>('SELECT * FROM notification_channels WHERE id = $1', [req.params.id]);
+  const channel = await loadChannel(req.params.id);
   if (!channel) {
     res.status(404).json({ error: 'not found' });
     return;
   }
-  const error = await sendTest(channel);
+  const sites = channel.all_sites
+    ? []
+    : await query<{ name: string }>('SELECT name FROM sites WHERE id = ANY($1::uuid[]) ORDER BY name', [channel.site_ids]);
+  const error = await sendTest(channel, sites.map((s) => s.name));
   if (error) {
     res.status(502).json({ error });
     return;
