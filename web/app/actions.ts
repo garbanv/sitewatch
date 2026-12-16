@@ -422,6 +422,36 @@ export async function updateNotificationSites(id: string, formData: FormData): P
   );
 }
 
+/** Adds a Discord channel that only this site alerts, and sends it a test. */
+export async function createSiteNotification(siteId: string, formData: FormData): Promise<void> {
+  await requireAdmin();
+  const back = `/sites/${siteId}?tab=alerts`;
+  let id: string;
+  try {
+    ({ id } = await api.createNotification({
+      name: text(formData, 'name'),
+      webhook_url: text(formData, 'webhook_url'),
+      all_sites: false,
+      site_ids: [siteId],
+    }));
+  } catch (err) {
+    redirect(`${back}&error=${encodeURIComponent(messageFor(err))}`);
+  }
+  try {
+    await api.testNotification(id);
+  } catch (err) {
+    redirect(`${back}&error=${encodeURIComponent(`The channel was added, but the test message failed: ${messageFor(err)}`)}`);
+  }
+  redirect(`${back}&done=channel-added`);
+}
+
+/** "Use a channel you already have": the chosen channel starts alerting for this site. */
+export async function addExistingSiteNotification(siteId: string, formData: FormData): Promise<void> {
+  const channelId = text(formData, 'channel_id');
+  if (!channelId) redirect(`/sites/${siteId}?tab=alerts&error=${encodeURIComponent('Choose a channel.')}`);
+  await setSiteNotification(siteId, channelId, true);
+}
+
 /** The switch on a site's Notifications tab: this site's alerts to one channel, on or off. */
 export async function setSiteNotification(siteId: string, channelId: string, on: boolean): Promise<void> {
   await requireAdmin();

@@ -693,8 +693,9 @@ const DONE_NOTICES: Record<string, string> = {
   'collection-added': 'Collection added. Its source is read within a few seconds.',
   'collection-saved': 'Collection saved. Its source is read again within a few seconds.',
   'collection-deleted': 'Collection deleted.',
-  'channel-on': 'Turned on. This channel will be told when this site goes down.',
-  'channel-off': 'Turned off. This channel will no longer hear about this site.',
+  'channel-added': 'Channel added. A test message was sent to Discord.',
+  'channel-on': 'Channel added. It will be told when this site goes down.',
+  'channel-off': 'Channel removed. It will no longer hear about this site.',
 };
 
 function PagesResponseTable({ pages, siteUrl, period }: { pages: Page[]; siteUrl: string; period: string }) {
