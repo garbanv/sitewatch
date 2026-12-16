@@ -206,16 +206,33 @@ export interface NotificationChannel {
   /** Masked webhook address, e.g. "discord.com/api/webhooks/123/••••Ab3x" */
   webhook_hint: string;
   events: string[];
+  /** false: only the sites in site_ids */
+  all_sites: boolean;
+  site_ids: string[];
   enabled: boolean;
   last_sent_at: string | null;
   last_error: string | null;
   created_at: string;
 }
 
+/** A notification channel as seen from one site. */
+export interface SiteChannel {
+  id: string;
+  name: string;
+  enabled: boolean;
+  all_sites: boolean;
+  /** Whether this site's alerts reach the channel (always true for all-sites channels) */
+  covers_site: boolean;
+  last_error: string | null;
+  last_sent_at: string | null;
+}
+
 export interface NotificationChannelInput {
   name?: string;
   webhook_url?: string;
   enabled?: boolean;
+  all_sites?: boolean;
+  site_ids?: string[];
 }
 
 /** An extra address of a site, checked like the site's own page. */

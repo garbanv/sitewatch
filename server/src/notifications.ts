@@ -8,6 +8,8 @@ export interface NotificationChannel {
   kind: 'discord';
   webhook_url: string;
   events: string[];
+  /** false: only the sites in notification_channel_sites */
+  all_sites: boolean;
   enabled: boolean;
   last_sent_at: Date | null;
   last_error: string | null;
@@ -20,9 +22,26 @@ export interface SiteRef {
   url: string;
 }
 
+/** One part of a site that is failing: its own page, an extra page, an API endpoint or a collection. */
+export interface FailingPart {
+  kind: 'Page' | 'API' | 'Collection';
+  name: string;
+  /** What was checked, e.g. "GET example.com/api/orders" */
+  address: string;
+  error: string;
+}
+
 export type SiteStatusAlert =
-  | { type: 'down'; site: SiteRef; reasons: string[]; startedAt: Date }
+  /** The site went down */
+  | { type: 'down'; site: SiteRef; parts: FailingPart[]; startedAt: Date }
+  /** The site was already down and more parts started failing */
+  | { type: 'more'; site: SiteRef; parts: FailingPart[]; stillFailing: number; startedAt: Date }
   | { type: 'up'; site: SiteRef; downtime: string | null };
+
+/** "API Orders: HTTP 500", the one-line form used in logs, incidents and plain webhooks. */
+export function partLine(part: FailingPart): string {
+  return `${part.kind} ${part.name}: ${part.error}`;
+}
 
 // Only Discord's own webhook addresses are accepted. Besides catching typos, this keeps the
 // dashboard from making the server send requests to arbitrary hosts.
@@ -42,7 +61,7 @@ export function maskWebhook(url: string): string {
 
 // ---- Discord messages -----------------------------------------------------------------------
 
-const COLOR = { down: 0xe5484d, up: 0x30a46c, test: 0x06b6d4 };
+const COLOR = { down: 0xe5484d, more: 0xf59e0b, up: 0x30a46c, test: 0x06b6d4 };
 
 const clip = (value: string, max: number) => (value.length > max ? `${value.slice(0, max - 1)}…` : value);
 
@@ -63,33 +82,59 @@ interface DiscordEmbed {
   footer: { text: string };
 }
 
+// Discord allows 25 fields an embed; three go to site, address and time
+const MAX_PART_FIELDS = 20;
+
+const discordTime = (t: Date) => `<t:${Math.floor(t.getTime() / 1000)}:f> (<t:${Math.floor(t.getTime() / 1000)}:R>)`;
+
+/** One field per failing part: "API · Orders" over its address and error. */
+function partFields(parts: FailingPart[]): { name: string; value: string }[] {
+  const shown = parts.slice(0, MAX_PART_FIELDS).map((part) => ({
+    name: clip(`${part.kind} · ${part.name}`, 256),
+    value: clip(`${clip(part.address, 300)}\n${codeBlock(part.error, 700)}`, 1024),
+  }));
+  const hidden = parts.length - shown.length;
+  if (hidden > 0) shown.push({ name: `And ${hidden} more`, value: 'See the site in the dashboard.' });
+  return shown;
+}
+
 function siteStatusEmbed(alert: SiteStatusAlert): DiscordEmbed {
   const { site } = alert;
   const base = { url: siteLink(site), timestamp: new Date().toISOString(), footer: { text: 'SiteWatch' } };
+  const siteFields = [
+    { name: 'Site', value: clip(site.name, 1024), inline: true },
+    { name: 'Address', value: clip(site.url, 1024), inline: true },
+  ];
   if (alert.type === 'down') {
-    const errors = alert.reasons.length > 0 ? alert.reasons.join('\n') : 'Check failed';
+    const count = alert.parts.length;
     return {
       ...base,
       title: clip(`🔴 ${site.name} is down`, 256),
+      description: count > 1 ? `${count} parts are failing.` : undefined,
       color: COLOR.down,
       fields: [
-        { name: 'Site', value: clip(site.name, 1024), inline: true },
-        { name: 'Address', value: clip(site.url, 1024), inline: true },
+        ...siteFields,
         // Discord renders this in each reader's own time zone, e.g. "today at 14:02 (3 minutes ago)"
-        { name: 'Since', value: `<t:${Math.floor(alert.startedAt.getTime() / 1000)}:f> (<t:${Math.floor(alert.startedAt.getTime() / 1000)}:R>)`, inline: true },
-        { name: alert.reasons.length > 1 ? 'Errors' : 'Error', value: codeBlock(errors, 1024) },
+        { name: 'Since', value: discordTime(alert.startedAt), inline: true },
+        ...(count > 0 ? partFields(alert.parts) : [{ name: 'Error', value: codeBlock('Check failed', 1024) }]),
       ],
+    };
+  }
+  if (alert.type === 'more') {
+    const count = alert.parts.length;
+    return {
+      ...base,
+      title: clip(`🟠 ${site.name}: ${count === 1 ? 'another part is' : `${count} more parts are`} failing`, 256),
+      description: `The site is still down. ${alert.stillFailing} ${alert.stillFailing === 1 ? 'part is' : 'parts are'} failing in all.`,
+      color: COLOR.more,
+      fields: [...siteFields, { name: 'Down since', value: discordTime(alert.startedAt), inline: true }, ...partFields(alert.parts)],
     };
   }
   return {
     ...base,
     title: clip(`✅ ${site.name} is back up`, 256),
     color: COLOR.up,
-    fields: [
-      { name: 'Site', value: clip(site.name, 1024), inline: true },
-      { name: 'Address', value: clip(site.url, 1024), inline: true },
-      ...(alert.downtime ? [{ name: 'Down for', value: alert.downtime, inline: true }] : []),
-    ],
+    fields: [...siteFields, ...(alert.downtime ? [{ name: 'Down for', value: alert.downtime, inline: true }] : [])],
   };
 }
 
@@ -129,11 +174,19 @@ async function deliver(channel: NotificationChannel, embed: DiscordEmbed): Promi
   return error;
 }
 
-/** Sends a site down / back up alert to every enabled channel that subscribes to it. Never throws. */
+/**
+ * Sends a site status alert to every enabled channel that subscribes to it and covers the site:
+ * channels for all sites, and channels the site was chosen for. Never throws.
+ */
 export async function notifySiteStatus(alert: SiteStatusAlert): Promise<void> {
   try {
     const channels = await query<NotificationChannel>(
-      "SELECT * FROM notification_channels WHERE enabled AND 'site_down' = ANY(events) ORDER BY created_at",
+      `SELECT c.* FROM notification_channels c
+       WHERE c.enabled AND 'site_down' = ANY(c.events)
+         AND (c.all_sites OR EXISTS (
+               SELECT 1 FROM notification_channel_sites s WHERE s.channel_id = c.id AND s.site_id = $1))
+       ORDER BY c.created_at`,
+      [alert.site.id],
     );
     if (channels.length === 0) return;
     const embed = siteStatusEmbed(alert);
@@ -144,10 +197,15 @@ export async function notifySiteStatus(alert: SiteStatusAlert): Promise<void> {
 }
 
 /** Sends a sample message so an admin can see the channel works. Returns null on success. */
-export async function sendTest(channel: NotificationChannel): Promise<string | null> {
+export async function sendTest(channel: NotificationChannel, siteNames: string[] = []): Promise<string | null> {
+  const which = channel.all_sites
+    ? 'a site'
+    : siteNames.length > 0
+      ? clip(siteNames.map((n) => `**${n}**`).join(', '), 1500)
+      : 'one of its sites (none chosen yet)';
   return deliver(channel, {
     title: '👋 SiteWatch test notification',
-    description: `This channel will be told when a site goes down and when it is back up.\nSent from the **${clip(channel.name, 100)}** notification channel.`,
+    description: `This channel will be told when ${which} goes down, which page, API or collection failed, and when it is back up.\nSent from the **${clip(channel.name, 100)}** notification channel.`,
     color: COLOR.test,
     url: config.dashboardUrl ? `${config.dashboardUrl}/notifications` : undefined,
     timestamp: new Date().toISOString(),

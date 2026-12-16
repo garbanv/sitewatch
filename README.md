@@ -113,7 +113,9 @@ export default function Error({ error }: { error: Error }) {
 
 Admins add Discord channels on the **Notifications** page: in Discord, open the channel's settings, then **Integrations → Webhooks → New Webhook → Copy Webhook URL**, and paste it there. A test message is sent straight away, and **Send test** sends another at any time.
 
-Each channel gets a message when a site goes down, naming the site, its address, when it started and what failed (for example `Products: items.length > 0 failed (got 0)`), and another when it is back up, with how long it was down. Channels can be paused, and the page shows whether the last message got through. Only Discord webhook addresses are accepted, and they are stored in the database and never shown in full again.
+Each channel gets a message when a site goes down, naming the site, its address, when it started and every part that failed: the site's main page, an extra page, an API endpoint or a collection, each with what was checked and its error (for example `API · Products`, `GET shop.example/api/products`, `items.length > 0 failed (got 0)`). If more parts fail while the site is still down, the channel gets one more message naming just those, so a second problem isn't hidden by the first. When everything passes again it gets a back-up message with how long the site was down.
+
+A channel covers **all sites** (including ones added later) or **only the sites that turn it on**, so each team or client can have its own Discord channel. Each site has a **Notifications** tab listing every channel and whether this site's alerts reach it; admins turn a channel on or off for the site there. The Notifications page is where channels are added, tested, paused and set to all sites or chosen sites, and it lists the sites each channel covers. The test message says which sites the channel covers. Channels can be paused, and the page shows whether the last message got through. Only Discord webhook addresses are accepted, and they are stored in the database and never shown in full again.
 
 `ALERT_WEBHOOK_URL` still works as before and receives every alert as plain text, including the slow and new-error alerts.
 

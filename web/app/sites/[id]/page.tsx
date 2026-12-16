@@ -12,6 +12,7 @@ import { phaseTotal, stalledPhase } from '@/lib/phases';
 import { Meter } from '@/components/Meter';
 import { Pulse, pulseSummary } from '@/components/Pulse';
 import { RangeTabs } from '@/components/RangeTabs';
+import { SiteNotificationsCard } from '@/components/SiteNotifications';
 import { Avatar, HEALTH_ICON, healthOf, StatusBadge, TONE } from '@/components/Status';
 import { api, ApiError } from '@/lib/api';
 import {
@@ -77,9 +78,10 @@ export default async function SitePage({ params, searchParams }: Props) {
   const { id } = await params;
   const query = await searchParams;
   const range = parseRange(query.range);
-  const tab: SiteTab = query.tab === 'response' || query.tab === 'checks' ? query.tab : 'overview';
+  const tab: SiteTab = SITE_TABS.find((t) => t.key === query.tab)?.key ?? 'overview';
   const session = await requireUser();
   const canEdit = canEditSites(session.user.role);
+  const isAdmin = session.user.role === 'admin';
 
   let site: SiteDetail;
   try {
@@ -89,7 +91,7 @@ export default async function SitePage({ params, searchParams }: Props) {
     throw err;
   }
 
-  const [checks, rum, errors, incidents, { endpoints }, { pages }, { collections }] = await Promise.all([
+  const [checks, rum, errors, incidents, { endpoints }, { pages }, { collections }, channels] = await Promise.all([
     api.checks(id, range),
     api.rum(id, range),
     api.errors(id, range),
@@ -97,6 +99,7 @@ export default async function SitePage({ params, searchParams }: Props) {
     api.endpoints(id, range),
     api.pages(id, range),
     api.collections(id),
+    api.siteNotifications(id),
   ]);
 
   const now = Date.now();
@@ -140,7 +143,7 @@ export default async function SitePage({ params, searchParams }: Props) {
             </a>
           </div>
         </div>
-        <RangeTabs siteId={site.id} current={range} tab={tab} />
+        {tab !== 'alerts' && <RangeTabs siteId={site.id} current={range} tab={tab} />}
       </header>
 
       {query.saved && (
@@ -185,7 +188,9 @@ export default async function SitePage({ params, searchParams }: Props) {
 
         <SiteTabs siteId={site.id} range={range} current={tab} />
 
-        {tab === 'checks' ? (
+        {tab === 'alerts' ? (
+          <SiteNotificationsCard siteId={site.id} siteName={site.name} channels={channels} isAdmin={isAdmin} />
+        ) : tab === 'checks' ? (
           <>
             <PagesCard siteId={site.id} siteUrl={site.url} siteEnabled={site.enabled} pages={pages} canEdit={canEdit} period={period} />
             <CollectionsCard siteId={site.id} siteUrl={site.url} siteEnabled={site.enabled} collections={collections} canEdit={canEdit} />
@@ -688,6 +693,8 @@ const DONE_NOTICES: Record<string, string> = {
   'collection-added': 'Collection added. Its source is read within a few seconds.',
   'collection-saved': 'Collection saved. Its source is read again within a few seconds.',
   'collection-deleted': 'Collection deleted.',
+  'channel-on': 'Turned on. This channel will be told when this site goes down.',
+  'channel-off': 'Turned off. This channel will no longer hear about this site.',
 };
 
 function PagesResponseTable({ pages, siteUrl, period }: { pages: Page[]; siteUrl: string; period: string }) {
@@ -734,12 +741,13 @@ function PagesResponseTable({ pages, siteUrl, period }: { pages: Page[]; siteUrl
   );
 }
 
-type SiteTab = 'overview' | 'checks' | 'response';
+type SiteTab = 'overview' | 'checks' | 'response' | 'alerts';
 
 const SITE_TABS: { key: SiteTab; label: string }[] = [
   { key: 'overview', label: 'Overview' },
   { key: 'checks', label: 'Pages and APIs' },
   { key: 'response', label: 'Response time' },
+  { key: 'alerts', label: 'Notifications' },
 ];
 
 function SiteTabs({ siteId, range, current }: { siteId: string; range: string; current: SiteTab }) {
