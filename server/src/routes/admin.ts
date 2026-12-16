@@ -283,8 +283,25 @@ adminRouter.get('/sites/:id/checks', async (req, res) => {
     [id, range.interval, range.bucket],
   );
 
+  // Average time per phase over passing checks, and the phases of the latest timed check
+  const phases = await queryOne(
+    `SELECT count(*)::int AS samples,
+            avg(redirect_ms)::float8 AS redirect_ms, avg(dns_ms)::float8 AS dns_ms,
+            avg(connect_ms)::float8 AS connect_ms, avg(tls_ms)::float8 AS tls_ms,
+            avg(wait_ms)::float8 AS wait_ms, avg(download_ms)::float8 AS download_ms,
+            avg(render_ms)::float8 AS render_ms
+     FROM checks WHERE site_id = $1 AND ok AND wait_ms IS NOT NULL AND checked_at > now() - $2::interval`,
+    [id, range.interval],
+  );
+  const latestTimed = await queryOne(
+    `SELECT checked_at, ok, response_ms, redirect_ms, dns_ms, connect_ms, tls_ms, wait_ms, download_ms, render_ms
+     FROM checks WHERE site_id = $1 AND (dns_ms IS NOT NULL OR redirect_ms IS NOT NULL)
+     ORDER BY checked_at DESC LIMIT 1`,
+    [id],
+  );
+
   const recentFailures = await query(
-    `SELECT checked_at, status_code, response_ms, error, details
+    `SELECT checked_at, status_code, response_ms, error, details, redirect_ms, dns_ms, connect_ms, tls_ms, wait_ms, download_ms, render_ms
      FROM checks WHERE site_id = $1 AND NOT ok AND checked_at > now() - $2::interval
      ORDER BY checked_at DESC LIMIT 10`,
     [id, range.interval],
@@ -303,6 +320,8 @@ adminRouter.get('/sites/:id/checks', async (req, res) => {
     bucket_ms: range.bucketMs,
     summary,
     series,
+    phases,
+    latest_timed: latestTimed,
     recent_failures: recentFailures,
     latest_browser_check: latestBrowserCheck,
   });

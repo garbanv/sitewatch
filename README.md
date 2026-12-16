@@ -124,6 +124,8 @@ Each channel gets a message when a site goes down, naming the site, its address,
 - **Slow:** every 5 minutes, the 75th-percentile LCP of the last 15 minutes is compared with the site's threshold (default 4 s, adjustable per site). It needs at least 20 page views in the window, and it recovers once the value is back under 90% of the threshold.
 - **New error:** optional, once per error group.
 
+Every page check also records **where the time went**: redirects, DNS lookup, connecting, TLS, waiting for the server's first byte and downloading the page, plus, for browser checks, rendering until the page was ready. Each check opens a fresh connection, so DNS, connect and TLS are paid every time, as for a first-time visitor. The site page's **Response time** tab shows the response-time chart and the average per phase for the period next to the latest check, and a failed check says which phase it stopped in (for example *Stopped while waiting for the server to answer*). API endpoint checks record only their total time.
+
 A check passes when the final response (after redirects) is a 2xx, or matches the expected status code you set, and contains the required text if you set one.
 
 ## API endpoints

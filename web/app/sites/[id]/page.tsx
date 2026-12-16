@@ -5,6 +5,8 @@ import { notFound } from 'next/navigation';
 import { CopyButton } from '@/components/CopyButton';
 import { EndpointsCard } from '@/components/Endpoints';
 import { LineChart } from '@/components/LineChart';
+import { TimingBreakdown } from '@/components/TimingBreakdown';
+import { stalledPhase } from '@/lib/phases';
 import { Meter } from '@/components/Meter';
 import { Pulse, pulseSummary } from '@/components/Pulse';
 import { RangeTabs } from '@/components/RangeTabs';
@@ -35,7 +37,7 @@ export const dynamic = 'force-dynamic';
 
 type Props = {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ range?: string; saved?: string; error?: string; endpoint?: string }>;
+  searchParams: Promise<{ range?: string; tab?: string; saved?: string; error?: string; endpoint?: string }>;
 };
 
 export async function generateMetadata({ params }: Pick<Props, 'params'>): Promise<Metadata> {
@@ -73,6 +75,7 @@ export default async function SitePage({ params, searchParams }: Props) {
   const { id } = await params;
   const query = await searchParams;
   const range = parseRange(query.range);
+  const tab: SiteTab = query.tab === 'response' ? 'response' : 'overview';
   const session = await requireUser();
   const canEdit = canEditSites(session.user.role);
 
@@ -133,7 +136,7 @@ export default async function SitePage({ params, searchParams }: Props) {
             </a>
           </div>
         </div>
-        <RangeTabs siteId={site.id} current={range} />
+        <RangeTabs siteId={site.id} current={range} tab={tab} />
       </header>
 
       {query.saved && (
@@ -170,6 +173,49 @@ export default async function SitePage({ params, searchParams }: Props) {
           </div>
         </div>
 
+        <SiteTabs siteId={site.id} range={range} current={tab} />
+
+        {tab === 'response' ? (
+          <section className="card" aria-labelledby="response">
+            <div className="card-head">
+              <div>
+                <h2 id="response">Response time</h2>
+                <p>How long page checks took over the last {period}</p>
+              </div>
+            </div>
+            <div className="card-body">
+              {!site.check_page ? (
+                <p className="empty-inline">The page itself isn&rsquo;t checked, so there are no response times. Turn it back on in settings.</p>
+              ) : checks.summary.total === 0 ? (
+                <p className="empty-inline">No checks in the last {period} yet.</p>
+              ) : (
+                <>
+                  <div className="kpis">
+                    <Kpi label="Average response" value={fmtMs(checks.summary.avg_ms)} />
+                    <Kpi label="Slowest 1 in 20" value={fmtMs(checks.summary.p95_ms)} />
+                    <Kpi label="Latest check" value={fmtMs(checks.latest_timed?.response_ms ?? null)} />
+                  </div>
+
+                  <div>
+                    <h3 className="card-title">Over time</h3>
+                    <LineChart
+                      id="resp"
+                      points={checks.series.map((s) => ({ t: s.t, v: s.avg_ms }))}
+                      from={from}
+                      to={now}
+                      bucketMs={checks.bucket_ms}
+                      format={fmtMs}
+                      label="Average response time"
+                    />
+                  </div>
+
+                  <TimingBreakdown average={checks.phases} latest={checks.latest_timed} period={period} />
+                </>
+              )}
+            </div>
+          </section>
+        ) : (
+        <>
         <section className="card" aria-labelledby="availability">
           <div className="card-head">
             <div>
@@ -186,27 +232,12 @@ export default async function SitePage({ params, searchParams }: Props) {
               <>
                 <div className="kpis">
                   <Kpi label="Uptime" value={fmtPct(checks.summary.uptime_pct)} />
-                  <Kpi label="Average response" value={fmtMs(checks.summary.avg_ms)} />
-                  <Kpi label="Slowest 1 in 20" value={fmtMs(checks.summary.p95_ms)} />
                   <Kpi label="Checks run" value={fmtInt(checks.summary.total)} />
                 </div>
 
                 <div>
                   <Pulse slots={slots} summary={pulseSummary(slots, period)} large />
                   <p className="pulse-caption">Each bar is a slice of the last {period}. Tall red bars are slices where checks failed.</p>
-                </div>
-
-                <div>
-                  <h3 className="card-title">Response time</h3>
-                  <LineChart
-                    id="resp"
-                    points={checks.series.map((s) => ({ t: s.t, v: s.avg_ms }))}
-                    from={from}
-                    to={now}
-                    bucketMs={checks.bucket_ms}
-                    format={fmtMs}
-                    label="Average response time"
-                  />
                 </div>
               </>
             )}
@@ -235,7 +266,13 @@ export default async function SitePage({ params, searchParams }: Props) {
                         <td>{fmtDateTime(f.checked_at)}</td>
                         <td>{f.status_code ?? 'No answer'}</td>
                         <td className="r">{fmtMs(f.response_ms)}</td>
-                        <td>{f.error ?? 'Check failed'}</td>
+                        <td>
+                          {f.error ?? 'Check failed'}
+                          {(() => {
+                            const stalled = stalledPhase(f, site.url.startsWith('https:') || f.redirect_ms !== null);
+                            return stalled && <span className="phase-hint">Stopped while {stalled}</span>;
+                          })()}
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -570,6 +607,8 @@ export default async function SitePage({ params, searchParams }: Props) {
         </details>
         </>
         )}
+        </>
+        )}
       </div>
     </main>
   );
@@ -624,6 +663,30 @@ function LastBrowserCheck({ check }: { check: NonNullable<ChecksResponse['latest
         )}
       </div>
     </div>
+  );
+}
+
+type SiteTab = 'overview' | 'response';
+
+const SITE_TABS: { key: SiteTab; label: string }[] = [
+  { key: 'overview', label: 'Overview' },
+  { key: 'response', label: 'Response time' },
+];
+
+function SiteTabs({ siteId, range, current }: { siteId: string; range: string; current: SiteTab }) {
+  return (
+    <nav className="tabs" aria-label="Site sections">
+      {SITE_TABS.map((t) => (
+        <Link
+          key={t.key}
+          href={`/sites/${siteId}?range=${range}${t.key === 'overview' ? '' : `&tab=${t.key}`}`}
+          aria-current={t.key === current ? 'page' : undefined}
+          scroll={false}
+        >
+          {t.label}
+        </Link>
+      ))}
+    </nav>
   );
 }
 

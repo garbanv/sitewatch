@@ -44,12 +44,30 @@ export interface FailedRequest {
   same_site: boolean;
 }
 
+/**
+ * Where a page check's time went, in milliseconds. Null for phases that didn't happen (no redirect,
+ * plain HTTP without TLS) or that the request never reached because it failed first.
+ */
+export interface PhaseTimings {
+  /** All redirect hops before the final address, end to end */
+  redirect_ms: number | null;
+  dns_ms: number | null;
+  connect_ms: number | null;
+  tls_ms: number | null;
+  /** From sending the request to the first byte of the answer (time to first byte, less connection setup) */
+  wait_ms: number | null;
+  download_ms: number | null;
+  /** Browser checks only: from the end of the HTML download until the page was ready */
+  render_ms: number | null;
+}
+
 export interface CheckResult {
   ok: boolean;
   statusCode: number | null;
   responseMs: number | null;
   error: string | null;
   details?: CheckDetails | null;
+  timings?: PhaseTimings | null;
 }
 
 export type HttpMethod = 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
