@@ -350,10 +350,9 @@ export async function deleteUser(userId: string): Promise<void> {
 const notificationsPage = (key: 'error' | 'saved', message: string) =>
   `/notifications?${key}=${encodeURIComponent(message)}`;
 
-/** Reads the "Which sites" choice: all sites, or the ticked ones. */
-function siteChoice(formData: FormData): { all_sites: boolean; site_ids?: string[] } {
-  if (text(formData, 'sites') !== 'chosen') return { all_sites: true };
-  return { all_sites: false, site_ids: formData.getAll('site_id').filter((v): v is string => typeof v === 'string') };
+/** Reads the "Which sites" choice. The sites themselves are turned on from each site's page. */
+function siteChoice(formData: FormData): { all_sites: boolean } {
+  return { all_sites: text(formData, 'sites') !== 'chosen' };
 }
 
 export async function createNotification(formData: FormData): Promise<void> {
@@ -413,13 +412,26 @@ export async function updateNotificationSites(id: string, formData: FormData): P
   } catch (err) {
     redirect(notificationsPage('error', messageFor(err)));
   }
-  const count = choice.site_ids?.length ?? 0;
   redirect(
     notificationsPage(
       'saved',
-      choice.all_sites ? 'This channel now gets alerts for all sites.' : `This channel now gets alerts for ${count} ${count === 1 ? 'site' : 'sites'}.`,
+      choice.all_sites
+        ? 'This channel now gets alerts for all sites.'
+        : "This channel now gets alerts only for sites that turn it on, from each site's Notifications tab.",
     ),
   );
+}
+
+/** The switch on a site's Notifications tab: this site's alerts to one channel, on or off. */
+export async function setSiteNotification(siteId: string, channelId: string, on: boolean): Promise<void> {
+  await requireAdmin();
+  const back = `/sites/${siteId}?tab=alerts`;
+  try {
+    await api.setSiteNotification(siteId, channelId, on);
+  } catch (err) {
+    redirect(`${back}&error=${encodeURIComponent(messageFor(err))}`);
+  }
+  redirect(`${back}&done=${on ? 'channel-on' : 'channel-off'}`);
 }
 
 export async function deleteNotification(id: string): Promise<void> {

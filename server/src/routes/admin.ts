@@ -16,6 +16,14 @@ adminRouter.use(express.json({ limit: '16kb' }));
 adminRouter.use(contentRouter);
 
 
+adminRouter.param('channelId', (_req, res, next, id) => {
+  if (!UUID.test(id)) {
+    res.status(404).json({ error: 'not found' });
+    return;
+  }
+  next();
+});
+
 adminRouter.param('endpointId', (_req, res, next, id) => {
   if (!UUID.test(id)) {
     res.status(404).json({ error: 'not found' });
@@ -656,8 +664,6 @@ interface ChannelInput {
   all_sites: boolean;
 }
 
-const CHOOSE_A_SITE = 'Choose at least one site, or send this channel alerts for all sites.';
-
 function parseChannelInput(
   body: unknown,
   requireAll: boolean,
@@ -694,9 +700,6 @@ function parseChannelInput(
     }
     siteIds = [...new Set(b.site_ids as string[])];
   }
-  if (out.all_sites === false && (siteIds === undefined ? requireAll : siteIds.length === 0)) {
-    return { error: CHOOSE_A_SITE };
-  }
   return { value: out, siteIds };
 }
 
@@ -723,22 +726,14 @@ async function saveChannel(
       const assignments = columns.map((c, i) => `${c} = $${i + 2}`);
       // A new webhook address starts with a clean delivery record
       if (columns.includes('webhook_url')) assignments.push('last_sent_at = NULL', 'last_error = NULL');
-      const updated = await client.query<{ all_sites: boolean }>(
+      const updated = await client.query(
         `UPDATE notification_channels SET ${assignments.length > 0 ? assignments.join(', ') : 'id = id'}
-         WHERE id = $1 RETURNING all_sites`,
+         WHERE id = $1 RETURNING id`,
         [channelId, ...columns.map((c) => value[c])],
       );
       if (updated.rowCount === 0) {
         await client.query('ROLLBACK');
         return { error: 'not found', status: 404 };
-      }
-      // Switching to chosen sites needs the sites, sent now or saved before
-      if (!updated.rows[0].all_sites && siteIds === undefined) {
-        const kept = await client.query('SELECT 1 FROM notification_channel_sites WHERE channel_id = $1 LIMIT 1', [channelId]);
-        if (kept.rowCount === 0) {
-          await client.query('ROLLBACK');
-          return { error: CHOOSE_A_SITE, status: 400 };
-        }
       }
     }
     if (siteIds !== undefined) {
@@ -829,4 +824,53 @@ adminRouter.post('/notifications/:id/test', async (req, res) => {
     return;
   }
   res.json({ ok: true });
+});
+
+// ---- notification channels of one site ---------------------------------------------------------
+
+/** Every channel, and whether it alerts for this site. Webhook addresses are left out entirely. */
+adminRouter.get('/sites/:id/notifications', async (req, res) => {
+  const site = await queryOne('SELECT 1 FROM sites WHERE id = $1', [req.params.id]);
+  if (!site) {
+    res.status(404).json({ error: 'not found' });
+    return;
+  }
+  const rows = await query(
+    `SELECT c.id, c.name, c.enabled, c.all_sites, c.last_error, c.last_sent_at,
+            (c.all_sites OR s.site_id IS NOT NULL) AS covers_site
+     FROM notification_channels c
+     LEFT JOIN notification_channel_sites s ON s.channel_id = c.id AND s.site_id = $1
+     ORDER BY c.created_at`,
+    [req.params.id],
+  );
+  res.json(rows);
+});
+
+/** Turns a channel's alerts for this site on or off. Channels for all sites are changed on their own page. */
+adminRouter.put('/sites/:id/notifications/:channelId', async (req, res) => {
+  const on = (req.body as { on?: unknown } | undefined)?.on;
+  if (typeof on !== 'boolean') {
+    res.status(400).json({ error: 'on must be true or false' });
+    return;
+  }
+  const channel = await queryOne<{ all_sites: boolean; name: string }>(
+    'SELECT all_sites, name FROM notification_channels WHERE id = $1',
+    [req.params.channelId],
+  );
+  const site = await queryOne('SELECT 1 FROM sites WHERE id = $1', [req.params.id]);
+  if (!channel || !site) {
+    res.status(404).json({ error: 'not found' });
+    return;
+  }
+  if (channel.all_sites) {
+    res.status(400).json({ error: `${channel.name} alerts for all sites. Change that on the Notifications page.` });
+    return;
+  }
+  await query(
+    on
+      ? 'INSERT INTO notification_channel_sites (channel_id, site_id) VALUES ($1, $2) ON CONFLICT DO NOTHING'
+      : 'DELETE FROM notification_channel_sites WHERE channel_id = $1 AND site_id = $2',
+    [req.params.channelId, req.params.id],
+  );
+  res.status(204).end();
 });

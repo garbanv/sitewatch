@@ -1835,8 +1835,7 @@ textarea::placeholder {
   font-weight: 500;
 }
 
-.site-choice input[type='radio'],
-.site-choice input[type='checkbox'] {
+.site-choice input[type='radio'] {
   width: 1rem;
   min-width: 0;
   height: 1rem;
@@ -1846,38 +1845,12 @@ textarea::placeholder {
   accent-color: var(--accent);
 }
 
-.site-choice-option,
-.site-choice-list label {
+.site-choice-option {
   display: flex;
   align-items: center;
   gap: 0.5rem;
   font-size: 0.875rem;
   cursor: pointer;
-}
-
-.site-choice-list {
-  display: grid;
-  gap: 0.35rem;
-  max-height: 14rem;
-  margin: 0.15rem 0 0;
-  padding: 0.6rem 0.75rem;
-  overflow-y: auto;
-  list-style: none;
-  border: 1px solid var(--border);
-  border-radius: var(--r-control);
-  background: var(--surface-2);
-}
-
-.site-choice-list label > span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* The site list only matters once "Only these sites" is picked */
-.site-choice:has(input[value='all']:checked) .site-choice-list {
-  display: none;
 }
 
 .channel-replace .site-choice {

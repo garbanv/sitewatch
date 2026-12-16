@@ -9,6 +9,7 @@ import type {
   ErrorsResponse,
   Incident,
   NotificationChannel,
+  SiteChannel,
   NotificationChannelInput,
   RangeKey,
   RumResponse,
@@ -91,5 +92,8 @@ export const api = {
   updateNotification: (id: string, input: NotificationChannelInput) =>
     request<NotificationChannel>(`/api/notifications/${id}`, { method: 'PATCH', body: JSON.stringify(input) }),
   deleteNotification: (id: string) => request<void>(`/api/notifications/${id}`, { method: 'DELETE' }),
+  siteNotifications: (siteId: string) => request<SiteChannel[]>(`/api/sites/${siteId}/notifications`),
+  setSiteNotification: (siteId: string, channelId: string, on: boolean) =>
+    request<void>(`/api/sites/${siteId}/notifications/${channelId}`, { method: 'PUT', body: JSON.stringify({ on }) }),
   testNotification: (id: string) => request<{ ok: true }>(`/api/notifications/${id}/test`, { method: 'POST' }),
 };

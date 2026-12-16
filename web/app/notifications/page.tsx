@@ -55,8 +55,8 @@ export default async function NotificationsPage({
           <h1>Notifications</h1>
           <p className="sub">
             Get a Discord message when a site goes down, naming the site and each page, API or collection that failed,
-            another if more of it fails during the outage, and one when it is back up. Each channel can cover all sites or
-            only the ones you choose.
+            another if more of it fails during the outage, and one when it is back up. A channel covers all sites, or only
+            the sites that turn it on from their own Notifications tab.
           </p>
         </div>
       </div>
@@ -122,17 +122,13 @@ export default async function NotificationsPage({
                     </td>
                     <td>
                       {channelSitesLabel(channel, sites)}
+                      {!channel.all_sites && <div className="muted">Turned on from each site&apos;s Notifications tab</div>}
                       <details className="channel-replace">
-                        <summary>Choose sites</summary>
+                        <summary>Change</summary>
                         <form action={updateNotificationSites.bind(null, channel.id)}>
-                          <SiteChoice
-                            idPrefix={`cs-${channel.id}`}
-                            sites={sites}
-                            allSites={channel.all_sites}
-                            chosen={channel.site_ids}
-                          />
+                          <SiteChoice allSites={channel.all_sites} />
                           <button type="submit" className="btn btn-secondary btn-sm">
-                            Save sites
+                            Save
                           </button>
                         </form>
                       </details>
@@ -196,7 +192,7 @@ export default async function NotificationsPage({
               <span className="hint">Kept secret: it is never shown in full again.</span>
             </div>
             <div className="field field-wide">
-              <SiteChoice idPrefix="n-site" sites={sites} />
+              <SiteChoice />
             </div>
           </div>
           <div className="card-foot">
