@@ -1857,3 +1857,31 @@ textarea::placeholder {
   margin-bottom: 0.6rem;
   min-width: 16rem;
 }
+
+/* "Or use a channel you already have" on a site's Notifications tab */
+.site-channel-reuse {
+  padding: 0.9rem 1.25rem 1.1rem;
+  border-top: 1px solid var(--border);
+  font-size: 0.875rem;
+}
+
+.site-channel-reuse > summary {
+  width: fit-content;
+  color: var(--text-3);
+  cursor: pointer;
+}
+
+.site-channel-reuse > form {
+  flex-wrap: wrap;
+  margin-top: 0.6rem;
+}
+
+.site-channel-reuse select {
+  flex: 0 1 22rem;
+  width: auto;
+  height: 2.5rem;
+}
+
+.site-channel-reuse .btn {
+  white-space: nowrap;
+}
