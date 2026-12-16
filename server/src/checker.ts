@@ -3,6 +3,7 @@ import { notifySiteStatus, type SiteStatusAlert } from './notifications.js';
 import { config } from './config.js';
 import { pool } from './db.js';
 import { runBrowserCheck } from './browser-check.js';
+import { TimedRequestError, timedGet } from './timed-request.js';
 import type { CheckResult, Endpoint, Site, SiteStatus } from './types.js';
 
 export type { CheckResult } from './types.js';
@@ -17,58 +18,43 @@ export function runCheck(site: CheckTarget): Promise<CheckResult> {
   return site.browser_check ? runBrowserCheck(site) : runHttpCheck(site);
 }
 
-/** Requests the URL once and decides whether the site is healthy. Never throws. */
+/** Requests the URL once, timing each phase, and decides whether the site is healthy. Never throws. */
 async function runHttpCheck(site: CheckTarget): Promise<CheckResult> {
   const started = performance.now();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), site.timeout_ms);
 
   try {
-    const res = await fetch(site.url, {
-      redirect: 'follow',
+    const res = await timedGet(site.url, {
       signal: controller.signal,
+      readBody: site.keyword !== null && site.keyword !== '',
       headers: { 'user-agent': 'SiteWatch/1.0 (uptime check)', accept: 'text/html,*/*;q=0.8' },
     });
 
-    // With a keyword we read the whole body; otherwise we stop after the headers.
-    let body = '';
-    if (site.keyword) body = await res.text();
-    else await res.body?.cancel();
-
     const responseMs = Math.round(performance.now() - started);
-    const statusOk = site.expected_status !== null ? res.status === site.expected_status : res.ok;
+    const statusOk = site.expected_status !== null ? res.status === site.expected_status : res.status >= 200 && res.status < 300;
+    const base = { statusCode: res.status, responseMs, timings: res.timings };
 
-    if (!statusOk) {
-      return { ok: false, statusCode: res.status, responseMs, error: `Unexpected HTTP status ${res.status}` };
+    if (!statusOk) return { ...base, ok: false, error: `Unexpected HTTP status ${res.status}` };
+    if (site.keyword && !(res.body ?? '').includes(site.keyword)) {
+      return { ...base, ok: false, error: `Page does not contain "${site.keyword}"` };
     }
-    if (site.keyword && !body.includes(site.keyword)) {
-      return { ok: false, statusCode: res.status, responseMs, error: `Page does not contain "${site.keyword}"` };
-    }
-    return { ok: true, statusCode: res.status, responseMs, error: null };
+    return { ...base, ok: true, error: null };
   } catch (err) {
+    const timings = err instanceof TimedRequestError ? err.timings : null;
     if (controller.signal.aborted) {
-      return { ok: false, statusCode: null, responseMs: site.timeout_ms, error: `Timed out after ${site.timeout_ms} ms` };
+      return { ok: false, statusCode: null, responseMs: site.timeout_ms, error: `Timed out after ${site.timeout_ms} ms`, timings };
     }
     return {
       ok: false,
       statusCode: null,
       responseMs: Math.round(performance.now() - started),
-      error: describeFetchError(err),
+      error: err instanceof Error ? err.message : String(err),
+      timings,
     };
   } finally {
     clearTimeout(timer);
   }
-}
-
-/** Node's fetch reports network problems as "fetch failed" with the real reason in `cause`. */
-function describeFetchError(err: unknown): string {
-  if (!(err instanceof Error)) return String(err);
-  const cause = (err as Error & { cause?: unknown }).cause;
-  if (cause instanceof Error) {
-    const code = (cause as NodeJS.ErrnoException).code;
-    return code ? `${code}: ${cause.message}` : cause.message;
-  }
-  return err.message;
 }
 
 function formatDuration(ms: number): string {
@@ -125,9 +111,26 @@ export async function recordRun(siteId: string, page: CheckResult | null, endpoi
     // ---- the page itself
     let pageState = { status: site.check_page ? site.page_status : ('unknown' as SiteStatus), failures: site.consecutive_failures };
     if (page && site.check_page) {
+      const t = page.timings;
       await client.query(
-        'INSERT INTO checks (site_id, ok, status_code, response_ms, error, details) VALUES ($1, $2, $3, $4, $5, $6)',
-        [siteId, page.ok, page.statusCode, page.responseMs, page.error, page.details ? JSON.stringify(page.details) : null],
+        `INSERT INTO checks (site_id, ok, status_code, response_ms, error, details,
+                             redirect_ms, dns_ms, connect_ms, tls_ms, wait_ms, download_ms, render_ms)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+        [
+          siteId,
+          page.ok,
+          page.statusCode,
+          page.responseMs,
+          page.error,
+          page.details ? JSON.stringify(page.details) : null,
+          t?.redirect_ms ?? null,
+          t?.dns_ms ?? null,
+          t?.connect_ms ?? null,
+          t?.tls_ms ?? null,
+          t?.wait_ms ?? null,
+          t?.download_ms ?? null,
+          t?.render_ms ?? null,
+        ],
       );
       pageState = nextState(site.page_status, site.consecutive_failures, page.ok);
     }

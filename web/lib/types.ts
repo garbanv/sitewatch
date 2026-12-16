@@ -1,3 +1,5 @@
+import type { PhaseTimings } from './phases';
+
 export type RangeKey = '1h' | '24h' | '7d' | '30d';
 export type SiteStatus = 'unknown' | 'up' | 'down';
 export type PerfState = 'ok' | 'slow';
@@ -128,13 +130,16 @@ export interface ChecksResponse {
     p95_ms: number | null;
   };
   series: { t: string; total: number; ok_count: number; avg_ms: number | null; max_ms: number | null }[];
-  recent_failures: {
+  /** Average per phase over passing checks in the period */
+  phases: PhaseTimings & { samples: number };
+  latest_timed: (PhaseTimings & { checked_at: string; ok: boolean; response_ms: number | null }) | null;
+  recent_failures: (PhaseTimings & {
     checked_at: string;
     status_code: number | null;
     response_ms: number | null;
     error: string | null;
     details: CheckDetails | null;
-  }[];
+  })[];
   latest_browser_check: {
     checked_at: string;
     ok: boolean;

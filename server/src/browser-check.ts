@@ -1,6 +1,6 @@
-import { chromium, errors, type Browser, type BrowserContext } from 'playwright';
+import { chromium, errors, type Browser, type BrowserContext, type Page } from 'playwright';
 import { config } from './config.js';
-import type { CheckDetails, CheckResult, FailedRequest, Site } from './types.js';
+import type { CheckDetails, CheckResult, FailedRequest, PhaseTimings, Site } from './types.js';
 
 type BrowserTarget = Pick<Site, 'url' | 'timeout_ms' | 'expected_status' | 'keyword' | 'wait_for_selector' | 'fail_on_page_errors'>;
 
@@ -132,7 +132,9 @@ export async function runBrowserCheck(site: BrowserTarget): Promise<CheckResult>
   let started = performance.now();
   const remaining = () => Math.max(1, Math.round(started + site.timeout_ms - performance.now()));
   const elapsed = () => Math.round(performance.now() - started);
-  const fail = (error: string): CheckResult => ({ ok: false, statusCode, responseMs: elapsed(), error, details });
+  let nav: NavigationTimings | null = null;
+  let timings: PhaseTimings | null = null;
+  const fail = (error: string): CheckResult => ({ ok: false, statusCode, responseMs: elapsed(), error, details, timings });
 
   try {
     const browser = await getBrowser();
@@ -174,6 +176,8 @@ export async function runBrowserCheck(site: BrowserTarget): Promise<CheckResult>
     try {
       const response = await page.goto(site.url, { waitUntil: 'load', timeout: remaining() });
       statusCode = response?.status() ?? null;
+      nav = await readNavigationTimings(page, response?.request().redirectedFrom() != null);
+      timings = nav?.timings ?? null;
     } catch (err) {
       if (err instanceof errors.TimeoutError) return fail(`Page did not finish loading within ${site.timeout_ms} ms`);
       return fail(shortMessage(err));
@@ -207,6 +211,10 @@ export async function runBrowserCheck(site: BrowserTarget): Promise<CheckResult>
     }
 
     const readyMs = elapsed();
+    if (nav) {
+      const readyAt = await page.evaluate(() => performance.now()).catch(() => null);
+      if (readyAt !== null) nav.timings.render_ms = Math.max(0, Math.round(readyAt - nav.responseEnd));
+    }
 
     // Give data requests that start late a moment to finish, so their failures are recorded
     await page.waitForLoadState('networkidle', { timeout: Math.min(remaining(), SETTLE_MS) }).catch(() => undefined);
@@ -216,11 +224,47 @@ export async function runBrowserCheck(site: BrowserTarget): Promise<CheckResult>
       if (problem) return { ...fail(problem), responseMs: readyMs };
     }
 
-    return { ok: true, statusCode, responseMs: readyMs, error: null, details };
+    return { ok: true, statusCode, responseMs: readyMs, error: null, details, timings };
   } catch (err) {
     return fail(`Browser check could not run: ${shortMessage(err)}`);
   } finally {
     await context?.close().catch(() => undefined);
     release();
   }
+}
+
+interface NavigationTimings {
+  timings: PhaseTimings;
+  /** When the HTML finished downloading, on the page's own clock */
+  responseEnd: number;
+}
+
+/**
+ * Reads the browser's navigation timing for the page just loaded. Chromium hides the timing of
+ * cross-origin redirects (http to https counts), so the redirect phase is everything before the
+ * final request started whenever Playwright saw a redirect.
+ */
+async function readNavigationTimings(page: Page, redirected: boolean): Promise<NavigationTimings | null> {
+  const entry = await page
+    .evaluate(() => {
+      const n = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
+      return n ? n.toJSON() as Record<string, number> : null;
+    })
+    .catch(() => null);
+  if (!entry) return null;
+
+  const d = (a: number, b: number) => Math.max(0, Math.round(b - a));
+  const tls = entry.secureConnectionStart > 0;
+  return {
+    responseEnd: entry.responseEnd,
+    timings: {
+      redirect_ms: redirected ? d(0, entry.fetchStart) : null,
+      dns_ms: d(entry.domainLookupStart, entry.domainLookupEnd),
+      connect_ms: d(entry.connectStart, tls ? entry.secureConnectionStart : entry.connectEnd),
+      tls_ms: tls ? d(entry.secureConnectionStart, entry.connectEnd) : null,
+      wait_ms: d(entry.requestStart, entry.responseStart),
+      download_ms: d(entry.responseStart, entry.responseEnd),
+      render_ms: null,
+    },
+  };
 }

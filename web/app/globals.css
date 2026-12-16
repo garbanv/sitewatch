@@ -40,6 +40,14 @@
   --idle-line: #e4e7ec;
 
   --chart: var(--accent);
+  /* Check phases, in the order they happen (validated categorical slots 1-7) */
+  --phase-1: #257de0;
+  --phase-2: #f47230;
+  --phase-3: #00b894;
+  --phase-4: #f2a600;
+  --phase-5: #ee7fac;
+  --phase-6: #008a17;
+  --phase-7: #6a4ce2;
   --code-bg: #0f1420;
   --code-fg: #d7def0;
 
@@ -53,6 +61,13 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
+    --phase-1: #338ced;
+    --phase-2: #e76624;
+    --phase-3: #00a888;
+    --phase-4: #d28e05;
+    --phase-5: #e24d8b;
+    --phase-6: #0aac23;
+    --phase-7: #9887ef;
     --canvas: #0b0d12;
     --surface: #12151c;
     --surface-2: #181c25;
@@ -834,6 +849,37 @@ a.row:hover {
     0 0 0 1px var(--border);
 }
 
+.tabs {
+  display: flex;
+  gap: 1.5rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.tabs a {
+  margin-bottom: -1px;
+  padding: 0.35rem 0 0.7rem;
+  border-bottom: 2px solid transparent;
+  color: var(--text-2);
+  font-size: 0.875rem;
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.tabs a:hover {
+  color: var(--text);
+}
+
+.tabs a[aria-current='page'] {
+  border-bottom-color: var(--accent);
+  color: var(--text);
+}
+
+.tabs a:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
 .meta-line {
   margin: -0.5rem 0 1.25rem;
   color: var(--text-3);
@@ -1112,6 +1158,69 @@ a.row:hover {
 .table-section .card-title {
   margin: 0;
   padding: 1rem 1.25rem 0.25rem;
+}
+
+/* ---- check phases ------------------------------------------------------------------------ */
+
+.phase-bars {
+  display: grid;
+  gap: 0.9rem;
+  margin: 0.5rem 0 1rem;
+}
+
+.phase-bar-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 0.4rem;
+  color: var(--text-2);
+  font-size: 0.8125rem;
+}
+
+.phase-total {
+  color: var(--text);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.phase-bar {
+  display: flex;
+  gap: 2px;
+  height: 8px;
+}
+
+.phase-seg {
+  min-width: 2px;
+  height: 100%;
+  border-radius: 999px;
+}
+
+.phase-name {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 0.55rem;
+}
+
+.phase-swatch {
+  flex: none;
+  width: 0.65rem;
+  height: 0.65rem;
+  margin-top: 0.3rem;
+  border-radius: 3px;
+}
+
+.phase-hint {
+  display: block;
+  color: var(--text-3);
+  font-size: 0.8125rem;
+}
+
+@media (forced-colors: active) {
+  .phase-seg,
+  .phase-swatch {
+    forced-color-adjust: none;
+    outline: 1px solid CanvasText;
+  }
 }
 
 /* ---- errors and outages ------------------------------------------------------------------ */
