@@ -452,6 +452,24 @@ export async function addExistingSiteNotification(siteId: string, formData: Form
   await setSiteNotification(siteId, channelId, true);
 }
 
+/** The Check now button: runs every check of the site, then shows the page again with the results. */
+export async function checkSiteNow(siteId: string, formData: FormData): Promise<void> {
+  await requireEditor();
+  const params = new URLSearchParams();
+  const tab = text(formData, 'tab');
+  const range = text(formData, 'range');
+  if (tab && /^[a-z]+$/.test(tab)) params.set('tab', tab);
+  if (range && /^[a-z0-9]+$/.test(range)) params.set('range', range);
+  try {
+    await api.checkSiteNow(siteId);
+  } catch (err) {
+    params.set('error', messageFor(err));
+    redirect(`/sites/${siteId}?${params}`);
+  }
+  params.set('done', 'checked');
+  redirect(`/sites/${siteId}?${params}`);
+}
+
 /** The switch on a site's Notifications tab: this site's alerts to one channel, on or off. */
 export async function setSiteNotification(siteId: string, channelId: string, on: boolean): Promise<void> {
   await requireAdmin();

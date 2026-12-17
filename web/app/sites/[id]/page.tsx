@@ -1,5 +1,5 @@
 import type { Metadata } from 'next';
-import { ArrowLeft, Check, ChevronDown, CircleAlert, ExternalLink } from 'lucide-react';
+import { ArrowLeft, Check, ChevronDown, CircleAlert, ExternalLink, RefreshCw } from 'lucide-react';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { CopyButton } from '@/components/CopyButton';
@@ -12,6 +12,7 @@ import { phaseTotal, stalledPhase } from '@/lib/phases';
 import { Meter } from '@/components/Meter';
 import { Pulse, pulseSummary } from '@/components/Pulse';
 import { RangeTabs } from '@/components/RangeTabs';
+import { CheckNowButton } from '@/components/CheckNow';
 import { SiteNotificationsCard } from '@/components/SiteNotifications';
 import { Avatar, HEALTH_ICON, healthOf, StatusBadge, TONE } from '@/components/Status';
 import { api, ApiError } from '@/lib/api';
@@ -143,7 +144,10 @@ export default async function SitePage({ params, searchParams }: Props) {
             </a>
           </div>
         </div>
-        {tab !== 'alerts' && <RangeTabs siteId={site.id} current={range} tab={tab} />}
+        <div className="site-head-actions">
+          {tab !== 'alerts' && <RangeTabs siteId={site.id} current={range} tab={tab} />}
+          {canEdit && site.enabled && <CheckNowButton siteId={site.id} tab={tab} range={range} />}
+        </div>
       </header>
 
       {query.saved && (
@@ -156,6 +160,12 @@ export default async function SitePage({ params, searchParams }: Props) {
         <p className="notice tone-up" role="status">
           <Check aria-hidden="true" />
           {query.endpoint === 'added' ? 'Endpoint added. Its first check runs within a few seconds.' : query.endpoint === 'deleted' ? 'Endpoint deleted.' : 'Endpoint saved.'}
+        </p>
+      )}
+      {query.done === 'checked' && !query.error && (
+        <p className={`notice ${site.status === 'down' ? 'tone-idle' : 'tone-up'}`} role="status">
+          {site.status === 'down' ? <RefreshCw aria-hidden="true" /> : <Check aria-hidden="true" />}
+          {site.status === 'down' ? 'Check finished. Something is still failing; the details are below.' : 'Check finished: everything passed.'}
         </p>
       )}
       {query.done && DONE_NOTICES[query.done] && !query.error && (

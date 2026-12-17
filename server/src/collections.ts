@@ -24,7 +24,11 @@ const MAX_NEW_PER_RUN = 20;
 const MAX_PAGES_PER_RUN = 50;
 const PAGES_IN_PARALLEL = 4;
 
-export async function runCollections(site: Pick<Site, 'id' | 'name' | 'timeout_ms'>): Promise<void> {
+/** `force` rereads every source now instead of waiting for each collection's own schedule. */
+export async function runCollections(
+  site: Pick<Site, 'id' | 'name' | 'timeout_ms'>,
+  force = false,
+): Promise<void> {
   const collections = await query<Collection>(
     'SELECT * FROM collections WHERE site_id = $1 AND enabled ORDER BY created_at',
     [site.id],
@@ -35,9 +39,9 @@ export async function runCollections(site: Pick<Site, 'id' | 'name' | 'timeout_m
   const claimed = await query<{ id: string }>(
     `UPDATE collections SET last_checked_at = now()
      WHERE site_id = $1 AND enabled
-       AND (last_checked_at IS NULL OR last_checked_at <= now() - make_interval(secs => check_interval_seconds))
+       AND ($2 OR last_checked_at IS NULL OR last_checked_at <= now() - make_interval(secs => check_interval_seconds))
      RETURNING id`,
-    [site.id],
+    [site.id, force],
   );
   const due = new Set(claimed.map((c) => c.id));
 

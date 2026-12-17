@@ -95,5 +95,6 @@ export const api = {
   siteNotifications: (siteId: string) => request<SiteChannel[]>(`/api/sites/${siteId}/notifications`),
   setSiteNotification: (siteId: string, channelId: string, on: boolean) =>
     request<void>(`/api/sites/${siteId}/notifications/${channelId}`, { method: 'PUT', body: JSON.stringify({ on }) }),
+  checkSiteNow: (id: string) => request<void>(`/api/sites/${id}/check`, { method: 'POST' }),
   testNotification: (id: string) => request<{ ok: true }>(`/api/notifications/${id}/test`, { method: 'POST' }),
 };
