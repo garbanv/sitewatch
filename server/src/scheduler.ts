@@ -33,9 +33,35 @@ const CLAIM_SQL = `
   )
   RETURNING *`;
 
-const inFlight = new Set<string>();
+/** Runs in progress, by site id, so a manual check can wait for one that is already going. */
+const inFlight = new Map<string, Promise<void>>();
 
-async function checkSite(site: Site): Promise<void> {
+function track(site: Site, force: boolean): Promise<void> {
+  const run = checkSite(site, force).finally(() => inFlight.delete(site.id));
+  inFlight.set(site.id, run);
+  return run;
+}
+
+/**
+ * Checks one site straight away and resolves once the results are stored: the main page, every
+ * endpoint, every extra page and every collection, whose sources are reread too. If a check of
+ * the site is already running, waits for that one instead of starting a second. Returns false
+ * when the site does not exist or is paused.
+ */
+export async function checkSiteNow(siteId: string): Promise<boolean> {
+  const running = inFlight.get(siteId);
+  if (running) {
+    await running;
+    return true;
+  }
+  const site = await query<Site>('UPDATE sites SET last_checked_at = now() WHERE id = $1 AND enabled RETURNING *', [siteId]);
+  if (site.length === 0) return false;
+  // Another caller may have started one while the claim ran
+  await (inFlight.get(siteId) ?? track(site[0], true));
+  return true;
+}
+
+async function checkSite(site: Site, force = false): Promise<void> {
   try {
     const endpoints = await query<Endpoint>(
       'SELECT * FROM endpoints WHERE site_id = $1 AND enabled ORDER BY created_at',
@@ -53,7 +79,7 @@ async function checkSite(site: Site): Promise<void> {
         result: await runCheck({ ...p, timeout_ms: site.timeout_ms }),
       })),
       // Collections store their own results; recordRun reads their state
-      runCollections(site),
+      runCollections(site, force),
     ]);
     await recordRun(site.id, page, endpointRuns, pageRuns);
     for (const { page: p, result } of pageRuns) {
@@ -78,10 +104,9 @@ export function startScheduler(): () => void {
     try {
       const free = config.maxConcurrentChecks - inFlight.size;
       if (free <= 0) return;
-      const due = await query<Site>(CLAIM_SQL, [free, [...inFlight]]);
+      const due = await query<Site>(CLAIM_SQL, [free, [...inFlight.keys()]]);
       for (const site of due) {
-        inFlight.add(site.id);
-        void checkSite(site).finally(() => inFlight.delete(site.id));
+        void track(site, false);
       }
     } catch (err) {
       console.error('[scheduler] tick failed:', err);

@@ -53,6 +53,8 @@ There is no public sign-up. The setup page (`/setup`) works only while there are
 
 "Check every" accepts text: `30s`, `5m`, `15 minutes`, `hourly`, `6hrs`, `12hrs`, `24hrs`, `48hrs`, `72hrs`, `daily`, `weekly`, `monthly`, `3d`, `2w`. A bare number is seconds. The range is 15 seconds to monthly (30 days). For a quick try without any real traffic, add `http://localhost:3000` as a site.
 
+To check a site without waiting for its schedule, press **Check now** at the top of its page (admins and devs). It runs everything the schedule would (the main page, endpoints, extra pages and collections, whose sources are reread) and shows the page again once the results are in. It is a real check: failures count towards the site going down and can send alerts. The same thing is `POST /api/sites/:id/check` on the admin API.
+
 ## Add the snippet to a site
 
 Each site page in the dashboard shows its own tag. It looks like this:

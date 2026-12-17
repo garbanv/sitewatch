@@ -779,6 +779,43 @@ a.row:hover {
 
 /* ---- site page --------------------------------------------------------------------------- */
 
+.site-head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.check-now {
+  white-space: nowrap;
+}
+
+.check-now svg {
+  width: 1rem;
+  height: 1rem;
+}
+
+.check-now:disabled {
+  cursor: progress;
+  opacity: 0.75;
+}
+
+.spin {
+  animation: spin 0.9s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spin {
+    animation: none;
+  }
+}
+
 .site-head {
   display: flex;
   flex-wrap: wrap;

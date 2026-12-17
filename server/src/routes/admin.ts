@@ -5,6 +5,7 @@ import { pool, query, queryOne } from '../db.js';
 import { parseAssertions } from '../assertions.js';
 import { isDiscordWebhook, maskWebhook, sendTest, type NotificationChannel } from '../notifications.js';
 import type { Endpoint, HttpMethod, Site } from '../types.js';
+import { checkSiteNow } from '../scheduler.js';
 import { contentRouter } from './content.js';
 import { checkSoon, rangeOf, UUID } from './shared.js';
 
@@ -249,6 +250,20 @@ adminRouter.delete('/sites/:id', async (req, res) => {
   const deleted = await query('DELETE FROM sites WHERE id = $1 RETURNING id', [req.params.id]);
   if (deleted.length === 0) {
     res.status(404).json({ error: 'not found' });
+    return;
+  }
+  res.status(204).end();
+});
+
+/** Runs a full check of the site now and answers once the results are stored. */
+adminRouter.post('/sites/:id/check', async (req, res) => {
+  const site = await queryOne<Pick<Site, 'enabled'>>('SELECT enabled FROM sites WHERE id = $1', [req.params.id]);
+  if (!site) {
+    res.status(404).json({ error: 'not found' });
+    return;
+  }
+  if (!site.enabled || !(await checkSiteNow(req.params.id))) {
+    res.status(409).json({ error: 'This site is paused. Turn checks back on to run one.' });
     return;
   }
   res.status(204).end();
